@@ -38,7 +38,38 @@ export default function Observatory() {
     document.title = 'Observatory — LUSCA'
   }, [])
 
+  // keyboard: j/k (or ↓/↑) cycle agents · 1–8 jump to an arm · esc returns to auto-follow
+  const shownRef = useRef<number | null>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const agents = useLive.getState().agents.slice().sort((a, b) => a.sector - b.sector || a.slot - b.slot)
+      if (!agents.length) return
+      const cur = agents.findIndex((a) => a.id === shownRef.current)
+      if (e.key === 'j' || e.key === 'ArrowDown') {
+        setPinned(agents[(cur + 1 + agents.length) % agents.length].id)
+        e.preventDefault()
+      } else if (e.key === 'k' || e.key === 'ArrowUp') {
+        setPinned(agents[(cur - 1 + agents.length) % agents.length].id)
+        e.preventDefault()
+      } else if (e.key === 'Escape') {
+        setPinned(null)
+      } else if (/^[1-8]$/.test(e.key)) {
+        const arm = agents.filter((a) => a.sector === Number(e.key) - 1)
+        if (arm.length) {
+          const i = arm.findIndex((a) => a.id === shownRef.current)
+          setPinned(arm[(i + 1) % arm.length].id)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const shown = pinned ?? auto
+  shownRef.current = shown
   const accept = stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : 0
 
   return (
@@ -98,7 +129,7 @@ export default function Observatory() {
             <i className="lg-sq lg-err" /> rejected
           </div>
         </div>
-        <div className="hud hud-bl mono">DRAG · ORBIT &nbsp;/&nbsp; SCROLL · ZOOM &nbsp;/&nbsp; CLICK A SUCKER · INSPECT</div>
+        <div className="hud hud-bl mono">DRAG · ORBIT &nbsp;/&nbsp; SCROLL · ZOOM &nbsp;/&nbsp; CLICK A SUCKER &nbsp;/&nbsp; J K · CYCLE &nbsp;/&nbsp; 1–8 · ARM &nbsp;/&nbsp; ESC · FOLLOW</div>
       </section>
 
       <aside className="obs-insp panel">
