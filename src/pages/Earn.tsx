@@ -1,8 +1,398 @@
-export default function Earn() {
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ZONES } from '@shared/protocol'
+import { useSampled } from '@/lib/hooks'
+import { fmtAgo, fmtCompact, fmtGflops, fmtInt } from '@/lib/format'
+import { shortAddr } from '@/lib/wallet'
+import '@/components/obs/parts.css'
+import './earn.css'
+
+/* ─── model ──────────────────────────────────────────────── */
+
+// LUSCA treasury split (mainnet proposal). Testnet INK is points only.
+const SPLIT = [
+  { k: 'contributors', pct: 55, d: 'paid every epoch, pro-rata to verified INK' },
+  { k: 'compute', pct: 20, d: 'trains SEPIA-1+, pays the coordinator' },
+  { k: 'buyback & burn', pct: 15, d: 'market buys, burned on-chain' },
+  { k: 'ops', pct: 10, d: 'infra, audits, legal' },
+]
+
+const SOURCES = [
+  { k: 'trading fees', d: 'creator fees on the token' },
+  { k: 'dataset licenses', d: 'clean, deduped, license-tagged crypto corpus' },
+  { k: 'inference api', d: 'SEPIA-1+ served by neurons, paid per token' },
+  { k: 'priority crawls', d: 'projects pay to be crawled first — never to pass taste' },
+  { k: 'compute resale', d: 'idle neuron capacity for embedding jobs' },
+]
+
+// The spider model, as published on crawlnet.network/spawn (observed 2026-10-04)
+const SPIDER = { share: 0.4, costUsd: 261, cap: 2, maxSlots: 100 }
+
+function Flow() {
+  // left: sources, center: treasury, right: splits — a brutalist sankey
+  const W = 1000
+  const H = 360
+  const lx = 210
+  const cx = 500
+  const rx = 790
+  const sy = (i: number) => 40 + i * 70
+  const ry = (i: number) => 40 + i * 93
   return (
-    <section style={{ padding: 48 }}>
-      <div className="label">placeholder</div>
-      <h1 className="display" style={{ fontSize: 'var(--t-4xl)' }}>Earn</h1>
-    </section>
+    <svg className="flow" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Revenue flows from five sources into the treasury and out to four destinations">
+      <defs>
+        <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="6" stroke="var(--hot)" strokeWidth="1" opacity="0.5" />
+        </pattern>
+      </defs>
+      {SOURCES.map((s, i) => (
+        <g key={s.k}>
+          <path d={`M ${lx} ${sy(i)} C ${lx + 140} ${sy(i)}, ${cx - 140} ${H / 2}, ${cx - 40} ${H / 2}`} className={`fl ${i === 0 ? 'fl-weak' : ''}`} />
+          <rect x={lx - 8} y={sy(i) - 4} width="8" height="8" className="fl-node" />
+          <text x={lx - 18} y={sy(i) + 4} textAnchor="end" className="fl-t">
+            {s.k}
+          </text>
+        </g>
+      ))}
+      <rect x={cx - 40} y={H / 2 - 60} width="80" height="120" fill="url(#hatch)" stroke="var(--hot)" />
+      <text x={cx} y={H / 2 - 72} textAnchor="middle" className="fl-t fl-hot">
+        treasury
+      </text>
+      {SPLIT.map((s, i) => (
+        <g key={s.k}>
+          <path
+            d={`M ${cx + 40} ${H / 2 - 45 + i * 30} C ${cx + 160} ${H / 2 - 45 + i * 30}, ${rx - 160} ${ry(i)}, ${rx} ${ry(i)}`}
+            className={`fl fl-out ${i === 0 ? 'fl-main' : ''}`}
+            style={{ strokeWidth: Math.max(1, s.pct / 4) }}
+          />
+          <rect x={rx} y={ry(i) - 4} width="8" height="8" className={`fl-node ${i === 0 ? 'fl-node-hot' : ''}`} />
+          <text x={rx + 18} y={ry(i) + 4} className={`fl-t ${i === 0 ? 'fl-hot' : ''}`}>
+            {s.pct}% {s.k}
+          </text>
+        </g>
+      ))}
+    </svg>
+  )
+}
+
+function Slider({ label, value, min, max, step, onChange, fmt }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; fmt: (v: number) => string }) {
+  const pct = ((value - min) / (max - min)) * 100
+  return (
+    <label className="sl">
+      <span className="sl-top">
+        <span className="label">{label}</span>
+        <span className="sl-v num">{fmt(value)}</span>
+      </span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} style={{ ['--p' as string]: `${pct}%` }} />
+    </label>
+  )
+}
+
+function Calculator() {
+  const [volume, setVolume] = useState(5_000_000)
+  const [feeBps, setFeeBps] = useState(95)
+  const [other, setOther] = useState(2_000)
+  const [people, setPeople] = useState(100)
+  const [zone, setZone] = useState(3)
+  const [kwh, setKwh] = useState(0.15)
+
+  const r = useMemo(() => {
+    const fees = volume * (feeBps / 10_000)
+    // spider: 40% of fees, equal split across min(people, slots) crawlers, capped at 2× cost
+    const crawlers = Math.min(people, SPIDER.maxSlots)
+    const spiderDaily = (fees * SPIDER.share) / Math.max(1, crawlers)
+    const spiderLifetime = SPIDER.costUsd * SPIDER.cap
+    const spiderDays = spiderDaily > 0 ? spiderLifetime / spiderDaily : Infinity
+    const spiderNet = spiderLifetime - SPIDER.costUsd
+    // lusca: 55% of (fees + other revenue), split by verified work. you = average contributor, scaled by zone weight
+    const weights = ZONES.map((z) => z.weight)
+    const avgW = 4 // network assumed to average BATHY-class work
+    const yourShare = weights[zone] / (avgW * Math.max(1, people))
+    const luscaDaily = 0.55 * (fees + other) * Math.min(1, yourShare)
+    const watts = [60, 150, 220, 350, 600][zone]
+    const power = (watts / 1000) * 24 * kwh
+    return { fees, spiderDaily, spiderDays, spiderNet, luscaDaily, power, luscaNet: luscaDaily - power, crawlers }
+  }, [volume, feeBps, other, people, zone, kwh])
+
+  const usd = (v: number) => (Math.abs(v) >= 1000 ? `$${fmtCompact(v, 1)}` : `$${v.toFixed(2)}`)
+  const better = r.luscaNet / Math.max(0.01, r.spiderDaily)
+
+  return (
+    <div className="calc">
+      <div className="calc-in panel">
+        <div className="panel-head">
+          <span>
+            <span className="hot">C</span>&nbsp;&nbsp;<b>Inputs</b>
+          </span>
+          <span>same market, two models</span>
+        </div>
+        <div className="calc-sliders">
+          <Slider label="daily trading volume" value={volume} min={100_000} max={40_000_000} step={100_000} onChange={setVolume} fmt={(v) => `$${fmtCompact(v, 1)}`} />
+          <Slider label="creator fee rate" value={feeBps} min={5} max={125} step={5} onChange={setFeeBps} fmt={(v) => `${(v / 100).toFixed(2)}%`} />
+          <Slider label="non-trading revenue / day" value={other} min={0} max={50_000} step={500} onChange={setOther} fmt={(v) => `$${fmtCompact(v, 1)}`} />
+          <Slider label="participants" value={people} min={10} max={5000} step={10} onChange={setPeople} fmt={(v) => fmtInt(v)} />
+          <div className="sl">
+            <span className="sl-top">
+              <span className="label">your gpu zone</span>
+              <span className="sl-v num">
+                {ZONES[zone].zone} · ×{ZONES[zone].weight}
+              </span>
+            </span>
+            <div className="zone-pick" role="radiogroup" aria-label="GPU zone">
+              {ZONES.map((z, i) => (
+                <button key={z.zone} role="radio" aria-checked={zone === i} className={zone === i ? 'on' : ''} onClick={() => setZone(i)}>
+                  {z.zone}
+                </button>
+              ))}
+            </div>
+          </div>
+          <Slider label="electricity $/kWh" value={kwh} min={0.03} max={0.45} step={0.01} onChange={setKwh} fmt={(v) => `$${v.toFixed(2)}`} />
+        </div>
+      </div>
+
+      <div className="calc-out">
+        <div className="co co-them">
+          <div className="co-h">
+            <span className="label">the spider model</span>
+            <span className="tag">buy a slot</span>
+          </div>
+          <div className="co-big num">{usd(r.spiderDaily)}</div>
+          <div className="co-sub mono">per crawler / day</div>
+          <div className="kv">
+            <span>capital burned</span>
+            <span>${SPIDER.costUsd} per slot</span>
+          </div>
+          <div className="kv">
+            <span>slots</span>
+            <span>
+              {r.crawlers} / {SPIDER.maxSlots}
+              {people > SPIDER.maxSlots ? ' · sold out' : ''}
+            </span>
+          </div>
+          <div className="kv">
+            <span>ceiling</span>
+            <span>2× → dies after {Number.isFinite(r.spiderDays) ? `${r.spiderDays.toFixed(1)} days` : '—'}</span>
+          </div>
+          <div className="kv">
+            <span>best-case net</span>
+            <span>+${r.spiderNet} per slot, then re-buy</span>
+          </div>
+        </div>
+        <div className="co co-us">
+          <div className="co-h">
+            <span className="label">lusca</span>
+            <span className="tag hot">do work</span>
+          </div>
+          <div className="co-big num hot">{usd(r.luscaNet)}</div>
+          <div className="co-sub mono">per contributor / day, after power</div>
+          <div className="kv">
+            <span>capital burned</span>
+            <span>$0 · you already own the gpu</span>
+          </div>
+          <div className="kv">
+            <span>gross / power</span>
+            <span>
+              {usd(r.luscaDaily)} / −{usd(r.power)}
+            </span>
+          </div>
+          <div className="kv">
+            <span>ceiling</span>
+            <span>none · paid while you work</span>
+          </div>
+          <div className="kv">
+            <span>vs spider</span>
+            <span className={better >= 1 ? 'hot' : ''}>{Number.isFinite(better) ? `${better.toFixed(1)}×` : '—'} per day</span>
+          </div>
+        </div>
+        <p className="calc-note mono">
+          model, not a promise. assumes you do average work for your zone in a network averaging BATHY-class neurons; spider figures use the published rules (40% of creator fees, equal split, 100 slots, 2× cap, ~$261 burn). INK has no monetary value on testnet.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/* ─── page ───────────────────────────────────────────────── */
+
+export default function Earn() {
+  useEffect(() => {
+    document.title = 'Earn — LUSCA'
+  }, [])
+  const neurons = useSampled((s) => s.neurons.slice().sort((a, b) => b.ink - a.ink), 1000)
+  const ink = useSampled((s) => s.ink.slice(0, 14), 500)
+  const stats = useSampled((s) => s.stats, 1000)
+  const conn = useSampled((s) => s.conn, 1000)
+
+  return (
+    <div className="earn-page">
+      <header className="ep-hero">
+        <div className="ep-i mono">[ 05 ] · economics</div>
+        <h1 className="display ep-h">
+          Work is
+          <br />
+          the ticket.
+        </h1>
+        <div className="ep-cmp">
+          <div className="ep-c">
+            <div className="label">of every $1 of fees, paid to contributors</div>
+            <div className="ep-bars">
+              <div className="ep-bar">
+                <span className="ep-bar-l mono">spider</span>
+                <span className="ep-bar-t">
+                  <i style={{ width: '40%' }} />
+                </span>
+                <span className="ep-bar-v num">$0.40</span>
+              </div>
+              <div className="ep-bar us">
+                <span className="ep-bar-l mono">lusca</span>
+                <span className="ep-bar-t">
+                  <i style={{ width: '55%' }} />
+                </span>
+                <span className="ep-bar-v num">$0.55</span>
+              </div>
+            </div>
+            <p className="ep-p">…and fees are only one of five revenue lines. The spider model has one: trading volume. When volume dies, its yield dies.</p>
+          </div>
+        </div>
+      </header>
+
+      <section className="ep-sec">
+        <div className="ep-sh">
+          <span className="mono hot">01</span>
+          <h2 className="display">Where the money comes from</h2>
+          <p>Five sources, one treasury, four destinations. Contributors get the biggest cut, paid from revenue — not from printing.</p>
+        </div>
+        <div className="panel ep-flow">
+          <Flow />
+          <div className="ep-legend">
+            {SOURCES.map((s) => (
+              <div key={s.k}>
+                <b>{s.k}</b>
+                <span>{s.d}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="ep-sec">
+        <div className="ep-sh">
+          <span className="mono hot">02</span>
+          <h2 className="display">INK is a meter, not a money printer</h2>
+          <p>Every verified job mints INK to whoever did it. At the end of each epoch the contributor pool is split by INK earned in that epoch. No emissions schedule to dilute you.</p>
+        </div>
+        <div className="rules">
+          <div className="rule">
+            <span className="rule-k mono">neuron</span>
+            <span className="rule-f mono">INK = GFLOP verified × 10 × (1 + 0.15 · zone)</span>
+            <span className="rule-d">Semantic-dedupe jobs on your GPU. The coordinator recomputes random rows on CPU; a mismatch pays zero, three strikes and you are out.</span>
+            <span className="tag hot">live on testnet</span>
+          </div>
+          <div className="rule">
+            <span className="rule-k mono">keeper</span>
+            <span className="rule-f mono">INK = Σ taste × log₁₀(tokens) per accepted page</span>
+            <span className="rule-d">Spawn an agent onto an arm. Every page it gets accepted into the dataset — scored, deduped, tokenized — accrues to your address.</span>
+            <span className="tag">epoch 1</span>
+          </div>
+          <div className="rule">
+            <span className="rule-k mono">reader</span>
+            <span className="rule-f mono">INK = confirmed flags × severity</span>
+            <span className="rule-d">Flag junk sources, licence problems or bad taste calls. Confirmed by independent reviewers, rewarded; wrong flags cost reputation.</span>
+            <span className="tag">epoch 2</span>
+          </div>
+        </div>
+        <div className="why">
+          <div>
+            <b>Sybil-proof by construction.</b> Rewards follow verified work, so splitting one GPU into ten identities earns exactly the same. An equal-split pool pays you to spin up wallets.
+          </div>
+          <div>
+            <b>No kill-switch.</b> Nothing caps out and dies. You earn while you contribute, stop when you stop.
+          </div>
+          <div>
+            <b>Open capacity.</b> No slots, no sold-out banners. Every neuron that joins adds throughput.
+          </div>
+        </div>
+      </section>
+
+      <section className="ep-sec">
+        <div className="ep-sh">
+          <span className="mono hot">03</span>
+          <h2 className="display">Run the numbers</h2>
+          <p>Same market, same volume. Move the sliders.</p>
+        </div>
+        <Calculator />
+      </section>
+
+      <section className="ep-sec">
+        <div className="ep-sh">
+          <span className="mono hot">04</span>
+          <h2 className="display">Who is earning now</h2>
+          <p>
+            {conn === 'live' ? 'Live from the coordinator.' : 'Connect to a live server to see neurons and INK.'} {fmtInt(stats.jobsVerified)} jobs verified · {fmtCompact(stats.inkIssued)} INK issued.
+          </p>
+        </div>
+        <div className="board">
+          <div className="panel">
+            <div className="panel-head">
+              <span>
+                <span className="hot">L</span>&nbsp;&nbsp;<b>Neurons</b>
+              </span>
+              <span>by INK</span>
+            </div>
+            <div className="lb">
+              <div className="lb-row lb-head mono">
+                <span>#</span>
+                <span>neuron</span>
+                <span>zone</span>
+                <span>gflops</span>
+                <span>verified</span>
+                <span>ink</span>
+              </div>
+              {neurons.slice(0, 12).map((n, i) => (
+                <div key={n.id} className="lb-row mono">
+                  <span className="dimmer">{String(i + 1).padStart(2, '0')}</span>
+                  <span className="lb-name">{n.wallet ? shortAddr(n.wallet) : n.label}</span>
+                  <span className={n.zone === 'HADAL' || n.zone === 'ABYSSO' ? 'hot' : ''}>{n.zone}</span>
+                  <span>{fmtGflops(n.gflops)}</span>
+                  <span>{fmtInt(n.verified)}</span>
+                  <span className="lb-ink">{n.ink.toFixed(2)}</span>
+                </div>
+              ))}
+              {!neurons.length && (
+                <div className="lb-empty">
+                  <span className="label">no neurons connected</span>
+                  <Link to="/node" className="btn primary">
+                    be the first →
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="panel">
+            <div className="panel-head">
+              <span>
+                <span className="hot">I</span>&nbsp;&nbsp;<b>INK minted</b>
+              </span>
+              <span>newest first</span>
+            </div>
+            <ol className="inkfeed">
+              {ink.map((e) => (
+                <li key={e.jobId} className={e.verified ? '' : 'bad'}>
+                  <span className="mono dimmer">{fmtAgo(e.ts)}</span>
+                  <span className="mono">{e.verified ? `+${e.ink.toFixed(2)}` : '0.00'}</span>
+                  <span className="if-r">{e.reason}</span>
+                </li>
+              ))}
+              {!ink.length && <li className="label if-empty">waiting for the first verified job…</li>}
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section className="ep-fine">
+        <div className="mono">
+          <b>fine print.</b> LUSCA is a testnet. INK are points that record verified contributions; they are not a token, not a security, and carry no promise of payment. The treasury split, revenue lines and epoch payouts above describe the mainnet design and will be finalised with counsel. Nothing here is financial advice.
+        </div>
+      </section>
+    </div>
   )
 }
