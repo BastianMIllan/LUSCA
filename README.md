@@ -37,7 +37,6 @@ npm start            # → http://localhost:8787
 | `LUSCA_AGENTS` | `24` | genesis agents (3 per arm) |
 | `LUSCA_PACE` | `1` | visual pacing of agent steps (0 = full speed) |
 | `LUSCA_DATA` | `server/data` | dataset, model checkpoint, INK ledger |
-
 | `HOST` | `127.0.0.1` | bind address (`0.0.0.0` to expose on your LAN) |
 
 ### Other commands
