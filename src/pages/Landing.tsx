@@ -336,7 +336,7 @@ function Zones() {
         </h2>
         <p className="sec-k">
           Open the node page and your browser benchmarks your GPU with a real WebGPU matmul kernel. The deeper it sinks, the bigger the jobs it gets — and
-          the more INK each verified job pays.
+          the more INK each verified GFLOP pays (+15% per zone).
         </p>
       </div>
       <div className="strata">
@@ -347,7 +347,7 @@ function Zones() {
             <span className="st-depth mono">{z.depth}</span>
             <span className="st-vram mono">{z.vram}</span>
             <span className="st-g mono">≥ {fmtInt(z.minGflops)} GFLOPS</span>
-            <span className="st-w mono">×{z.weight} weight</span>
+            <span className="st-w mono">×{z.bonus.toFixed(2)} ink/gflop</span>
           </div>
         ))}
       </div>

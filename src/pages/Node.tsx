@@ -88,7 +88,7 @@ function DiveComputer() {
         </div>
         <div>
           <dt>zone</dt>
-          <dd>{zinfo ? `${zinfo.zone} · ×${zinfo.weight}` : '—'}</dd>
+          <dd>{zinfo ? `${zinfo.zone} · ×${zinfo.bonus.toFixed(2)} ink` : '—'}</dd>
         </div>
         <div>
           <dt>jobs</dt>

@@ -72,7 +72,7 @@ export function Neurons() {
             <th>depth</th>
             <th className="r">min GFLOPS</th>
             <th>VRAM guidance</th>
-            <th className="r">weight</th>
+            <th className="r">ink bonus</th>
             <th className="r">rows × cols</th>
             <th className="r">FLOPs / job</th>
             <th className="r">INK / job</th>
@@ -88,7 +88,7 @@ export function Neurons() {
                 <td className="mono small">{z.depth}</td>
                 <td className="r num">{fmtInt(z.minGflops)}</td>
                 <td className="mono small">{z.vram}</td>
-                <td className="r num">×{z.weight}</td>
+                <td className="r num">×{z.bonus.toFixed(2)}</td>
                 <td className="r num">
                   {j.rows} × {fmtInt(j.cols)}
                 </td>
@@ -104,9 +104,10 @@ export function Neurons() {
         small (rows ≤ half the vectors in memory, columns ≤ all of them, minus the row pages). VRAM guidance is advice for the larger training work on the
         roadmap; today’s largest job (HADAL) is 8.65 MB of float32 vectors, about 11.5 MB as base64 on the wire.
       </p>
-      <Callout kind="note" title="weight column">
-        <C>ZONES.weight</C> (×1 … ×16) is shown in the UI but the coordinator does not read it. What actually scales with depth is the job size (4× FLOPs
-        per zone) and the +15% per zone INK multiplier below.
+      <Callout kind="note" title="what depth buys you">
+        Two things scale with depth, both enforced by the coordinator: the job size (4× FLOPs per zone) and the INK bonus per verified GFLOP
+        (<C>1 + 0.15 · zone</C>, the “ink bonus” column). The zone used for the bonus is capped by the throughput the coordinator measures from your
+        job round-trips, so claiming a deeper zone than your hardware can sustain does not pay.
       </Callout>
 
       <H3 id="neurons-verify" n="8.3">

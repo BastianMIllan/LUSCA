@@ -103,10 +103,11 @@ function Calculator() {
     const spiderLifetime = SPIDER.costUsd * SPIDER.cap
     const spiderDays = spiderDaily > 0 ? spiderLifetime / spiderDaily : Infinity
     const spiderNet = spiderLifetime - SPIDER.costUsd
-    // lusca: 55% of (fees + other revenue), split by verified work. you = average contributor, scaled by zone weight
-    const weights = ZONES.map((z) => z.weight)
-    const avgW = 4 // network assumed to average BATHY-class work
-    const yourShare = weights[zone] / (avgW * Math.max(1, people))
+    // lusca: 55% of (fees + other revenue), split by verified INK. INK/sec ∝ your throughput × zone bonus;
+    // the network is assumed to average a BATHY-class neuron (~2.7 TFLOPS effective, bonus 1.3).
+    const TYP_GFLOPS = [200, 900, 2700, 6500, 14000]
+    const avg = TYP_GFLOPS[2] * ZONES[2].bonus
+    const yourShare = (TYP_GFLOPS[zone] * ZONES[zone].bonus) / (avg * Math.max(1, people))
     const luscaDaily = 0.55 * (fees + other) * Math.min(1, yourShare)
     const watts = [60, 150, 220, 350, 600][zone]
     const power = (watts / 1000) * 24 * kwh
@@ -134,7 +135,7 @@ function Calculator() {
             <span className="sl-top">
               <span className="label">your gpu zone</span>
               <span className="sl-v num">
-                {ZONES[zone].zone} · ×{ZONES[zone].weight}
+                {ZONES[zone].zone} · ×{ZONES[zone].bonus.toFixed(2)} ink
               </span>
             </span>
             <div className="zone-pick" role="radiogroup" aria-label="GPU zone">
@@ -204,7 +205,7 @@ function Calculator() {
           </div>
         </div>
         <p className="calc-note mono">
-          model, not a promise. assumes you do average work for your zone in a network averaging BATHY-class neurons; spider figures use the published rules (40% of creator fees, equal split, 100 slots, 2× cap, ~$261 burn). INK has no monetary value on testnet.
+          model, not a promise. assumes a typical GPU for your zone in a network averaging BATHY-class neurons (INK ∝ throughput × zone bonus); spider figures use the published rules (40% of creator fees, equal split, 100 slots, 2× cap, ~$261 burn). INK has no monetary value on testnet.
         </p>
       </div>
     </div>

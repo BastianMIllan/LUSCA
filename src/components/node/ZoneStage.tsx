@@ -103,7 +103,7 @@ export function ZoneGauge({ zone, depth, active }: { zone: Zone | null; depth: n
             <div className="zg-spec mono">
               <span>≥ {z.minGflops.toLocaleString('en-US')} GFLOPS</span>
               <span>{z.vram}</span>
-              <span className={i === zi ? 'hot' : undefined}>×{z.weight}</span>
+              <span className={i === zi ? 'hot' : undefined}>×{z.bonus.toFixed(2)}</span>
             </div>
           </li>
         ))}
@@ -189,8 +189,8 @@ export function ZoneStage({ state }: { state: StageState }) {
                 <dd>{bench ? `${fmtG(g)} GFLOPS` : '—'}</dd>
               </div>
               <div>
-                <dt>ink weight</dt>
-                <dd className="zc-weight">{info ? `×${info.weight}` : '—'}</dd>
+                <dt>ink / gflop</dt>
+                <dd className="zc-weight">{info ? `×${info.bonus.toFixed(2)} · jobs ${info.job}` : '—'}</dd>
               </div>
               <div>
                 <dt>vram guidance</dt>
@@ -209,7 +209,7 @@ export function ZoneStage({ state }: { state: StageState }) {
             </dl>
             <p className="zc-note">
               Zone comes from the measured GFLOPS alone — browsers cannot read VRAM, so the VRAM column is guidance. Deeper zones get proportionally
-              larger jobs (weight ×1 → ×16), and every verified FLOP pays INK with a +15% bonus per zone below EPI.
+              larger jobs (16×512 → 256×8192 rows × cols, 4× the FLOPs per step), and every verified GFLOP pays INK with a +15% bonus per zone below EPI.
             </p>
             {bench && (
               <div className="nd-actions">

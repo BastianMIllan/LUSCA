@@ -227,12 +227,17 @@ export type ClientMsg =
 // POST /api/generate {prompt, n}  -> { text: string, ms: number }   (sample from SEPIA)
 // POST /api/spawn {name, owner, sector} -> AgentInfo                (adds an agent to an arm)
 
-export const ZONES: { zone: Zone; name: string; depth: string; minGflops: number; vram: string; weight: number }[] = [
-  { zone: 'EPI',    name: 'Epipelagic',    depth: '0–200 m',        minGflops: 0,    vram: 'integrated / ≤6 GB', weight: 1 },
-  { zone: 'MESO',   name: 'Mesopelagic',   depth: '200–1,000 m',    minGflops: 400,  vram: '8 GB',              weight: 2 },
-  { zone: 'BATHY',  name: 'Bathypelagic',  depth: '1,000–4,000 m',  minGflops: 1500, vram: '12–16 GB',          weight: 4 },
-  { zone: 'ABYSSO', name: 'Abyssopelagic', depth: '4,000–6,000 m',  minGflops: 4000, vram: '24 GB',             weight: 8 },
-  { zone: 'HADAL',  name: 'Hadal',         depth: '6,000–11,000 m', minGflops: 9000, vram: '48 GB+',            weight: 16 },
+/**
+ * GPU depth zones. A zone sets (a) the job size the coordinator issues — 4× the FLOPs per
+ * zone step — and (b) the INK bonus per verified GFLOP: 1 + 0.15 · zone index.
+ * INK per job = GFLOP × 10 × bonus (server/neurons/coordinator.ts).
+ */
+export const ZONES: { zone: Zone; name: string; depth: string; minGflops: number; vram: string; bonus: number; job: string; jobScale: number }[] = [
+  { zone: 'EPI',    name: 'Epipelagic',    depth: '0–200 m',        minGflops: 0,    vram: 'integrated / ≤6 GB', bonus: 1.0,  job: '16×512',   jobScale: 1 },
+  { zone: 'MESO',   name: 'Mesopelagic',   depth: '200–1,000 m',    minGflops: 400,  vram: '8 GB',              bonus: 1.15, job: '32×1024',  jobScale: 4 },
+  { zone: 'BATHY',  name: 'Bathypelagic',  depth: '1,000–4,000 m',  minGflops: 1500, vram: '12–16 GB',          bonus: 1.3,  job: '64×2048',  jobScale: 16 },
+  { zone: 'ABYSSO', name: 'Abyssopelagic', depth: '4,000–6,000 m',  minGflops: 4000, vram: '24 GB',             bonus: 1.45, job: '128×4096', jobScale: 64 },
+  { zone: 'HADAL',  name: 'Hadal',         depth: '6,000–11,000 m', minGflops: 9000, vram: '48 GB+',            bonus: 1.6,  job: '256×8192', jobScale: 256 },
 ];
 
 export function zoneFor(gflops: number): Zone {

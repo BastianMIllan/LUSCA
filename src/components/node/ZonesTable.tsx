@@ -27,7 +27,7 @@ export function ZonesTable() {
               </th>
               <th scope="col">vram guidance</th>
               <th scope="col" className="r">
-                ink weight
+                ink / gflop
               </th>
             </tr>
           </thead>
@@ -42,14 +42,14 @@ export function ZonesTable() {
                 <td className="mono">{z.depth}</td>
                 <td className="r num">{z.minGflops.toLocaleString('en-US')}</td>
                 <td className="mono">{z.vram}</td>
-                <td className="r num zt-w">×{z.weight}</td>
+                <td className="r num zt-w">×{z.bonus.toFixed(2)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <p className="zt-foot mono">
-        weight scales job size · INK is paid per verified FLOP (+15% per zone below EPI) · INK is testnet points, not money
+        jobs grow 4× in FLOPs per zone · INK is paid per verified GFLOP with a +15% bonus per zone · INK is testnet points, not money
       </p>
     </section>
   )
