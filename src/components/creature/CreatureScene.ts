@@ -217,6 +217,10 @@ export class CreatureScene {
   private packetPos!: Float32Array
   private packetAlpha!: Float32Array
 
+  // atmosphere
+  private rings: { line: THREE.LineLoop; born: number; life: number; r0: number; r1: number; base: number; at: THREE.Vector3 }[] = []
+  private nextSweep = 1.5
+
   // overlay labels
   private labelLayer: HTMLElement | null = null
   private sectorLabels: HTMLElement[] = []
@@ -296,6 +300,7 @@ export class CreatureScene {
     this.buildWeb()
     this.buildAgents()
     this.buildPackets()
+    this.buildAtmosphere()
 
     this.ro = new ResizeObserver(() => this.resize())
     this.ro.observe(el)
@@ -432,6 +437,7 @@ export class CreatureScene {
         if (idx === undefined) idx = this.addNode(p.url, 2, p.sector, this.time)
         else this.setKind(idx, 2)
         this.webSize[idx] = this.sizeForTokens(p.tokens)
+        this.pulse(this.nodeWorld(idx, new THREE.Vector3()), 0.05, 0.75, 0.9, 0.7, C.hot)
         const dom = this.domains.get(p.host.replace(/^www\./, ''))
         if (dom) dom.count++
         this.sectorCounts[p.sector] = (this.sectorCounts[p.sector] ?? 0) + 1
@@ -462,7 +468,10 @@ export class CreatureScene {
         const dom = this.domainFor(d.host, d.sector)
         dom.count = d.pages
         dom.frontier = d.frontier
-        if (isNew && d.discovered) this.flash(`NEW HOST · ${d.host}`, dom.center, 4)
+        if (isNew && d.discovered) {
+          this.flash(`NEW HOST · ${d.host}`, dom.center, 4)
+          this.pulse(dom.center, 0.1, 2.2, 1.6, 0.9, C.hot)
+        }
         return
       }
       case 'stats':
@@ -1068,6 +1077,93 @@ export class CreatureScene {
     this.scene.add(p)
   }
 
+  private buildAtmosphere() {
+    // marine snow: slow drifting specks for depth
+    const n = this.lowPower ? 700 : 1600
+    const pos = new Float32Array(n * 3)
+    const seed = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+      const r = 3 + Math.sqrt(Math.random()) * 15
+      const a = Math.random() * TAU
+      pos[i * 3] = Math.cos(a) * r
+      pos[i * 3 + 1] = -3 + Math.random() * 9
+      pos[i * 3 + 2] = Math.sin(a) * r
+      seed[i] = Math.random()
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1))
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 30)
+    const m = this.pointMaterial(
+      /* glsl */ `
+      ${POINT_SIZE}
+      uniform float uTime;
+      attribute float aSeed;
+      varying float vA;
+      void main() {
+        vec3 p = position;
+        float t = uTime * (0.05 + aSeed * 0.08);
+        p.y = mod(p.y - t * 2.0 + 3.0, 9.0) - 3.0;
+        p.x += sin(uTime * 0.2 + aSeed * 40.0) * 0.35;
+        p.z += cos(uTime * 0.17 + aSeed * 31.0) * 0.35;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vA = (0.05 + 0.1 * aSeed) * smoothstep(-3.0, -1.5, p.y) * (1.0 - smoothstep(4.5, 6.0, p.y));
+        gl_PointSize = pointSize(0.035 + aSeed * 0.03, mv);
+        gl_Position = projectionMatrix * mv;
+      }`,
+      /* glsl */ `
+      uniform vec3 uBone;
+      varying float vA;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        gl_FragColor = vec4(uBone, vA * smoothstep(0.5, 0.0, d));
+      }`,
+    )
+    this.scene.add(new THREE.Points(g, m))
+  }
+
+  private ringGeo: THREE.BufferGeometry | null = null
+
+  private pulse(at: THREE.Vector3, r0: number, r1: number, life: number, base: number, color: THREE.Color) {
+    if (this.rings.length > 24) return
+    if (!this.ringGeo) {
+      const pts: number[] = []
+      for (let i = 0; i < 128; i++) {
+        const a = (i / 128) * TAU
+        pts.push(Math.cos(a), 0, Math.sin(a))
+      }
+      this.ringGeo = new THREE.BufferGeometry()
+      this.ringGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+    }
+    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: base, depthWrite: false, blending: THREE.AdditiveBlending })
+    const line = new THREE.LineLoop(this.ringGeo, mat)
+    line.position.copy(at)
+    line.scale.setScalar(r0)
+    this.scene.add(line)
+    this.rings.push({ line, born: this.time, life, r0, r1, base, at: at.clone() })
+  }
+
+  private updateRings() {
+    if (this.time > this.nextSweep) {
+      this.nextSweep = this.time + 6.5
+      this.pulse(new THREE.Vector3(0, -0.58, 0), 0.8, DIAL_R + 0.5, 4.2, 0.55, C.hot)
+    }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i]
+      const k = (this.time - r.born) / r.life
+      if (k >= 1) {
+        this.scene.remove(r.line)
+        ;(r.line.material as THREE.Material).dispose()
+        this.rings.splice(i, 1)
+        continue
+      }
+      const e = 1 - Math.pow(1 - k, 2.2)
+      r.line.scale.setScalar(r.r0 + (r.r1 - r.r0) * e)
+      ;(r.line.material as THREE.LineBasicMaterial).opacity = r.base * (1 - k) * (1 - k)
+    }
+  }
+
   // ─── web graph ─────────────────────────────────────────────────
 
   private domainFor(host: string, sectorHint: number): Domain {
@@ -1358,6 +1454,7 @@ export class CreatureScene {
     this.writeArms()
     this.updateAgents(dt)
     this.updatePackets(dt)
+    this.updateRings()
 
     // heat decay
     const heat = this.uHeat.value
