@@ -17,9 +17,9 @@ export const NAV = [
 
 function ConnBadge() {
   const conn = useLive((s) => s.conn)
-  const label = conn === 'live' ? 'LIVE' : conn === 'replay' ? 'REPLAY' : conn === 'connecting' ? 'LINKING' : 'OFFLINE'
+  const label = conn === 'live' ? 'LIVE' : conn === 'replay' ? 'REPLAY' : conn === 'connecting' ? 'LINKING' : 'SIM'
   return (
-    <span className={`conn conn-${conn}`} title={conn === 'replay' ? 'No server reachable — replaying a recorded real crawl session' : undefined}>
+    <span className={`conn conn-${conn}`} title={conn === 'replay' ? 'No server reachable — replaying a recorded real crawl session' : conn === 'offline' ? 'No server and no recording — synthetic demo feed' : undefined}>
       <span className={`led ${conn === 'live' ? 'on pulse' : conn === 'replay' ? 'white pulse' : ''}`} />
       {label}
     </span>

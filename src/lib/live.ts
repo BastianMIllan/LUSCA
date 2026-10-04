@@ -4,6 +4,7 @@
 import type { ClientMsg, Hello, ServerMsg } from '@shared/protocol'
 import { bus } from './bus'
 import { useLive } from './store'
+import { startSynth, stopSynth } from './synth'
 
 let ws: WebSocket | null = null
 let started = false
@@ -45,6 +46,7 @@ function connect() {
     }
     if (msg.t === 'hello') {
       stopReplay()
+      stopSynth()
       everLive = true
       useLive.getState().setConn('live')
     }
@@ -65,6 +67,11 @@ function connect() {
 export function startLive() {
   if (started) return
   started = true
+  if (new URLSearchParams(location.search).has('synth')) {
+    useLive.getState().setConn('offline')
+    startSynth(dispatch)
+    return
+  }
   connect()
 }
 
@@ -98,7 +105,9 @@ async function startReplay() {
       replayData = (await res.json()) as ReplayFile
     }
   } catch {
+    // no server, no recording: run the labelled synthetic feed so the site still breathes
     useLive.getState().setConn('offline')
+    startSynth(dispatch)
     return
   }
   if (useLive.getState().conn === 'live') return
