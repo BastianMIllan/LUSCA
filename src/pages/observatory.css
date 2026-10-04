@@ -114,8 +114,8 @@
   color: var(--fg-3);
 }
 .hud-tr {
-  top: 12px;
-  right: 14px;
+  bottom: 34px;
+  right: 36px;
   display: grid;
   grid-template-columns: repeat(2, auto);
   gap: 5px 14px;
