@@ -83,7 +83,7 @@
 }
 
 .hero-h {
-  font-size: clamp(60px, 10.2vw, 188px);
+  font-size: clamp(60px, 9.3vw, 180px);
   line-height: 0.82;
   letter-spacing: -0.045em;
   margin-bottom: clamp(20px, 3vh, 34px);
