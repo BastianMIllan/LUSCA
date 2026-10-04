@@ -783,7 +783,7 @@
   .obs {
     height: auto;
     overflow: visible;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
     grid-template-areas: 'head' 'stage' 'insp' 'pipe' 'tape' 'roster';
   }
@@ -860,5 +860,21 @@
   to {
     transform: none;
     background: transparent;
+  }
+}
+
+@media (max-width: 640px) {
+  .obs-title {
+    min-width: 0;
+  }
+  .obs-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .obs-stats .stat {
+    border-right: 1px solid var(--line) !important;
+    border-bottom: 1px solid var(--line);
+  }
+  .obs-stats .stat:nth-child(2n) {
+    border-right: 0 !important;
   }
 }
