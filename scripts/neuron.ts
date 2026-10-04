@@ -1,11 +1,11 @@
 // LUSCA desktop neuron — a headless CPU worker for the coordinator.
 //
-//   npx tsx scripts/neuron.ts [--server ws://localhost:8787/ws] [--label name] [--wallet addr] [--jobs n] [--quiet]
+//   npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--wallet addr] [--jobs n] [--quiet]
 //
 // Flags take `--flag value` or `--flag=value`; a bare ws:// url is accepted as the server
-// too (`npx tsx scripts/neuron.ts ws://host:8787/ws`). Env: LUSCA_WS, or PORT → ws://localhost:$PORT/ws.
+// too (`npx tsx scripts/neuron.ts ws://host:8787/ws`). Env: LUSCA_WS, or PORT → ws://127.0.0.1:$PORT/ws.
 //
-//   --server  coordinator websocket          (default ws://localhost:8787/ws)
+//   --server  coordinator websocket          (default ws://127.0.0.1:8787/ws)
 //   --label   name on the leaderboard        (default "<cpu model> · desktop")
 //   --wallet  Solana address INK goes to     (default: a stable per-machine device id)
 //   --jobs    exit after n verified jobs     (default: run until Ctrl-C)
@@ -46,7 +46,7 @@ interface Args {
 function defaultServer(): string {
   const env = process.env.LUSCA_WS?.trim()
   if (env) return env
-  return `ws://localhost:${process.env.PORT?.trim() || '8787'}/ws`
+  return `ws://127.0.0.1:${process.env.PORT?.trim() || '8787'}/ws`
 }
 
 function parseArgs(argv: string[]): Args {
@@ -227,9 +227,9 @@ function usage(): string {
     '',
     `  ${bold('LUSCA desktop neuron')}`,
     '',
-    '  npx tsx scripts/neuron.ts [--server ws://localhost:8787/ws] [--label name] [--wallet addr] [--jobs n] [--quiet]',
+    '  npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--wallet addr] [--jobs n] [--quiet]',
     '',
-    '  --server  coordinator websocket          (env LUSCA_WS, default ws://localhost:8787/ws)',
+    '  --server  coordinator websocket          (env LUSCA_WS, default ws://127.0.0.1:8787/ws)',
     '  --label   name on the leaderboard        (default: cpu model)',
     '  --wallet  Solana address INK goes to     (default: tracked to this machine)',
     '  --jobs    exit after n verified jobs     (default: 0 = run until Ctrl-C)',
