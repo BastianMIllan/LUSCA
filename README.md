@@ -38,13 +38,27 @@ npm start            # → http://localhost:8787
 | `LUSCA_PACE` | `1` | visual pacing of agent steps (0 = full speed) |
 | `LUSCA_DATA` | `server/data` | dataset, model checkpoint, INK ledger |
 
+| `HOST` | `127.0.0.1` | bind address (`0.0.0.0` to expose on your LAN) |
+
 ### Other commands
 
 ```bash
 npm run typecheck                       # client + server
 npm run record                          # record 150 s of the live feed → public/replay/session.json
+npm run build:static                    # static site in dist-static/ — replays the recording, no server needed
+npm run preview:static                  # serve dist-static/ at http://localhost:4173
 npx tsx scripts/neuron.ts               # desktop (CPU) neuron: joins the network, does verified jobs
 ```
+
+### Measured on the dev machine (2026-10-04)
+
+| | |
+|---|---|
+| crawl rate at default pace | ~300 pages/min, 24 agents, ≥2 s between requests to any one host |
+| first 3 minutes | ~3,100 pages kept, ~8M tokens, 80+ hosts, 90% accept rate |
+| SEPIA-0 | 187,104 params · ~48 steps/s on one CPU core · loss 4.56 → 2.3 within minutes |
+| browser neuron | RTX 40-series (Lovelace) benchmarks ~14.6 TFLOPS via WebGPU → HADAL zone; 93/93 jobs server-verified |
+| server memory | ~80 MB heap, ~380 MB RSS (incl. trainer worker) |
 
 ## What is real
 
