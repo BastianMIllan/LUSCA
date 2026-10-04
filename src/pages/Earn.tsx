@@ -92,7 +92,7 @@ function Calculator() {
   const [feeBps, setFeeBps] = useState(95)
   const [other, setOther] = useState(2_000)
   const [people, setPeople] = useState(100)
-  const [zone, setZone] = useState(3)
+  const [zone, setZone] = useState(2)
   const [kwh, setKwh] = useState(0.15)
 
   const r = useMemo(() => {
