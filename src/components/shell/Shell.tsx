@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Link, Outlet, useLocation } from 'react-router-dom'
 import { Logo } from './Logo'
+import { Boot } from './Boot'
 import { useLive } from '@/lib/store'
 import { useWallet, shortAddr } from '@/lib/wallet'
 import { fmtCompact, fmtClock, fmtGflops, fmtInt } from '@/lib/format'
@@ -123,6 +124,7 @@ export function Shell() {
       </main>
       <StatusBar />
       <div className="grain" aria-hidden="true" />
+      <Boot />
     </div>
   )
 }

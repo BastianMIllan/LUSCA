@@ -281,3 +281,70 @@
     font-size: var(--t-2xs);
   }
 }
+
+/* ─── boot sequence ───────────────────────────────────── */
+
+.boot {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--bg);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: clip-path 700ms var(--ease-expo);
+  clip-path: inset(0 0 0 0);
+}
+
+.boot-out {
+  clip-path: inset(0 0 100% 0);
+}
+
+.boot-in {
+  width: min(520px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.boot-logo {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--fg);
+}
+
+.boot-word {
+  font-family: var(--f-display);
+  font-stretch: 125%;
+  font-weight: 900;
+  font-size: 44px;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.boot-lines {
+  font-family: var(--f-mono);
+  font-size: var(--t-xs);
+  line-height: 1.75;
+  color: var(--fg-2);
+  min-height: calc(12 * 1.75em);
+  white-space: pre;
+  overflow: hidden;
+}
+
+.boot-ok {
+  color: var(--hot);
+}
+
+.boot-bar {
+  height: 2px;
+  background: var(--line-2);
+}
+
+.boot-bar i {
+  display: block;
+  height: 100%;
+  background: var(--hot);
+  transition: width 95ms linear;
+}
