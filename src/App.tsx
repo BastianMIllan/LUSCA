@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, HashRouter, Route, Routes } from 'react-router-dom'
 import { Shell } from '@/components/shell/Shell'
 
 const Landing = lazy(() => import('@/pages/Landing'))
@@ -19,9 +19,12 @@ function Loading() {
   )
 }
 
+// Static builds (VITE_STATIC=1) use hash routing so deep links work on any static host.
+const Router = import.meta.env.VITE_STATIC === '1' ? HashRouter : BrowserRouter
+
 export default function App() {
   return (
-    <BrowserRouter>
+    <Router>
       <Routes>
         <Route element={<Shell />}>
           <Route index element={<Suspense fallback={<Loading />}><Landing /></Suspense>} />
@@ -36,6 +39,6 @@ export default function App() {
           <Route path="*" element={<Suspense fallback={<Loading />}><NotFound /></Suspense>} />
         </Route>
       </Routes>
-    </BrowserRouter>
+    </Router>
   )
 }

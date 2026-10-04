@@ -23,6 +23,11 @@ function wsUrl() {
 }
 
 function connect() {
+  // static builds have no server: go straight to the recorded replay
+  if (import.meta.env.VITE_STATIC === '1') {
+    void startReplay()
+    return
+  }
   const st = useLive.getState()
   if (!everLive) st.setConn('connecting')
   let opened = false
@@ -100,7 +105,7 @@ async function startReplay() {
   if (useLive.getState().conn === 'live') return
   try {
     if (!replayData) {
-      const res = await fetch('/replay/session.json')
+      const res = await fetch(`${import.meta.env.BASE_URL}replay/session.json`)
       if (!res.ok) throw new Error('no replay')
       replayData = (await res.json()) as ReplayFile
     }

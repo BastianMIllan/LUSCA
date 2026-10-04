@@ -6,6 +6,7 @@ const API = process.env.LUSCA_API ?? 'http://localhost:8787'
 
 export default defineConfig({
   plugins: [react()],
+  base: process.env.VITE_STATIC === '1' ? './' : '/',
   resolve: {
     alias: {
       '@shared': fileURLToPath(new URL('./shared', import.meta.url)),
