@@ -560,3 +560,13 @@
 .nf-bg .creature-gl[data-nogl='1']::after {
   display: none;
 }
+
+/* touch-only devices have no keyboard to taste — drop the keybuf cell */
+@media (hover: none) and (pointer: coarse) {
+  .nf-keys {
+    display: none;
+  }
+  .nf-read {
+    grid-column: 1 / -1;
+  }
+}

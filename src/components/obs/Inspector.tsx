@@ -95,8 +95,8 @@ export function Inspector({ agentId, follow, onRelease }: { agentId: number | nu
           <div className="taste-m">
             <Meter value={score} threshold={0.35} segments={36} />
             <div className="taste-terms">
-              {(page?.terms ?? []).slice(0, 6).map((t) => (
-                <span key={t} className="tag">
+              {(page?.terms ?? []).slice(0, 6).map((t, i) => (
+                <span key={`${i}-${t}`} className="tag">
                   {t}
                 </span>
               ))}

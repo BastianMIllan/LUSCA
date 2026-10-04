@@ -32,7 +32,8 @@ function TopBar() {
   const [open, setOpen] = useState(false)
   const loc = useLocation()
   const pages = useLive((s) => s.stats.pages)
-  const { address, connect, connecting } = useWallet()
+  const { address, connect, connecting, disconnect } = useWallet()
+  const sonar = useSonar()
   useEffect(() => setOpen(false), [loc.pathname])
 
   return (
@@ -50,6 +51,16 @@ function TopBar() {
             {n.label}
           </NavLink>
         ))}
+        <div className="nav-extra">
+          <button className="nav-item" onClick={() => void (address ? disconnect() : connect())}>
+            <span className="nav-n">W</span>
+            {address ? `wallet ${shortAddr(address)} · disconnect` : connecting ? 'linking wallet…' : 'connect wallet'}
+          </button>
+          <button className="nav-item" onClick={sonar.toggle} aria-pressed={sonar.on}>
+            <span className="nav-n">S</span>
+            sonar {sonar.on ? 'on' : 'off'}
+          </button>
+        </div>
       </nav>
 
       <div className="bar-right">

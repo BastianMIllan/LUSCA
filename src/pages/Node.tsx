@@ -26,6 +26,30 @@ function connText(conn: string): string {
   return 'linking to coordinator…'
 }
 
+const minG = (g: number) => (g >= 1000 ? `${g / 1000}k` : String(g))
+
+/** Five-zone ladder: where a measured score lands, or that it has not been measured yet. */
+function ZoneLadder({ zone }: { zone: string | null }) {
+  const at = ZONES.findIndex((z) => z.zone === zone)
+  return (
+    <div className="dz">
+      <div className="dz-head">
+        <span>zones · min gflops</span>
+        <span>{at < 0 ? 'unmeasured' : `${ZONES[at].name.toLowerCase()} · ${ZONES[at].depth}`}</span>
+      </div>
+      <ol className="dz-row">
+        {ZONES.map((z, i) => (
+          <li key={z.zone} className={`dz-z ${i === at ? 'on' : at >= 0 && i < at ? 'past' : ''}`} aria-current={i === at ? 'true' : undefined}>
+            <i aria-hidden="true" />
+            <span className="dz-n">{z.zone}</span>
+            <span className="dz-g num">{minG(z.minGflops)}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
+}
+
 /** Small "dive computer" readout in the hero. */
 function DiveComputer() {
   const status = useNeuron((s) => s.status)
@@ -75,6 +99,7 @@ function DiveComputer() {
           <dd className="hot">{fmtInk(ink)}</dd>
         </div>
       </dl>
+      <ZoneLadder zone={zinfo?.zone ?? null} />
       <div className="dcomp-pool">
         <div className="dp">
           <span className="label">neurons online</span>
@@ -144,9 +169,9 @@ export default function Node() {
   ]
   const values = [
     det ? (det.supported ? det.label : 'no webgpu · cpu') : 'probe adapter',
-    bench ? `${fmtG(bench.gflops)} GFLOPS` : status === 'benchmarking' ? 'measuring…' : '—',
-    bench && zone ? `${zone} · ${fmtM(depthFor(bench.gflops))}` : '—',
-    running ? `${status === 'paused' ? 'paused' : 'diving'} · ${fmtInt(jobs)} jobs` : jobs > 0 ? `${fmtInt(jobs)} jobs done` : '—',
+    bench ? `${fmtG(bench.gflops)} GFLOPS` : status === 'benchmarking' ? 'measuring…' : 'time a real matmul',
+    bench && zone ? `${zone} · ${fmtM(depthFor(bench.gflops))}` : 'find your depth',
+    running ? `${status === 'paused' ? 'paused' : 'diving'} · ${fmtInt(jobs)} jobs` : jobs > 0 ? `${fmtInt(jobs)} jobs done` : 'verifiable work',
   ]
 
   const autoDive = async () => {
@@ -179,7 +204,8 @@ export default function Node() {
             <span>[ 03 ] node</span>
             <span className="hs-mid">plug in · get measured · do verifiable work</span>
             <span className="hs-r">
-              <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} aria-hidden="true" /> {connText(conn)}
+              <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} aria-hidden="true" />
+              <span className="hs-t">{connText(conn)}</span>
             </span>
           </div>
           <div className="nd-hero-grid">

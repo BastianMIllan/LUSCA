@@ -29,7 +29,8 @@ function connect() {
     return
   }
   const st = useLive.getState()
-  if (!everLive) st.setConn('connecting')
+  // only show LINKING before we have anything to show; replay/SIM keep their label while we retry
+  if (!everLive && st.conn === 'connecting') st.setConn('connecting')
   let opened = false
   const sock = new WebSocket(wsUrl())
   ws = sock
@@ -64,7 +65,9 @@ function connect() {
     if (!everLive && replayTimer === null) void startReplay()
     else if (everLive && useLive.getState().conn === 'live') useLive.getState().setConn('connecting')
     retry = Math.min(retry + 1, 6)
-    window.setTimeout(connect, 1000 * 2 ** Math.min(retry, 4))
+    // retry quickly after a live drop; back off to 30 s while replaying/simulating
+    const delay = everLive ? 1000 * 2 ** Math.min(retry, 4) : Math.min(30_000, 2000 * 2 ** retry)
+    window.setTimeout(connect, delay)
   }
   sock.onerror = () => sock.close()
 }

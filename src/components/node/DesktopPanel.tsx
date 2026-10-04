@@ -126,7 +126,7 @@ export function DesktopPanel() {
             </span>
             {conn !== 'live' && (
               <p className="nd-note mono">
-                no coordinator reachable from this page right now — the desktop node retries with backoff until one answers at --server.
+                no coordinator reachable from this page right now — the desktop node retries with backoff until one answers at <span className="nowrap">--server</span>.
               </p>
             )}
           </div>

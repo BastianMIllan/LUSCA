@@ -56,17 +56,17 @@ export function Stage({
           </span>
         </div>
       </header>
-      <div className="st-body" inert={locked}>
-        {children}
-      </div>
       {locked && (
         <div className="st-lock mono" role="note">
           <span className="st-lock-i" aria-hidden="true">
             ▮
           </span>
-          {lockedNote ?? 'locked — finish the stage above first'}
+          <span>{lockedNote ?? 'locked — finish the stage above first'}</span>
         </div>
       )}
+      <div className="st-body" inert={locked}>
+        {children}
+      </div>
     </section>
   )
 }

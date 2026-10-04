@@ -2161,3 +2161,11 @@
     background: transparent;
   }
 }
+
+/* ─── QA pass ─────────────────────────────────────── */
+/* 7 tiles on a 4-column grid: the last one spans the hole instead of leaving an empty cell */
+@media (max-width: 1280px) and (min-width: 721px) {
+  .sp-tile:last-child {
+    grid-column: span 2;
+  }
+}

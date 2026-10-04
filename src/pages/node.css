@@ -2166,3 +2166,175 @@
 .st-locked .st-title h2 {
   color: var(--fg-3);
 }
+
+/* ─── QA pass ─────────────────────────────────────────────── */
+.nd .nowrap {
+  white-space: nowrap;
+}
+
+/* hero strip: the mode line ellipsizes instead of being cut mid-word */
+.hs-r {
+  min-width: 0;
+}
+.hs-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* lock note sits in flow between the stage header and its (dimmed) body,
+   so it never covers a reading */
+.st-lock {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  z-index: auto;
+  width: fit-content;
+  max-width: 100%;
+  margin: -8px 0 20px;
+  padding: 10px 14px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-4);
+  font-size: var(--t-2xs);
+}
+
+/* dive computer: five-zone ladder fills the readout column */
+.dz {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--line-2);
+}
+.dz-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--f-mono);
+  font-size: var(--t-3xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.dz-head span:last-child {
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dz-row {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+}
+.dz-z {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.dz-z i {
+  display: block;
+  height: 6px;
+  background: var(--line-3);
+}
+.dz-z.past i {
+  background: var(--fg-3);
+}
+.dz-z.on i {
+  background: var(--hot);
+  box-shadow: 0 0 10px var(--hot-a40);
+}
+.dz-n {
+  font-family: var(--f-mono);
+  font-size: var(--t-3xs);
+  letter-spacing: 0.08em;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dz-z.on .dz-n {
+  color: var(--fg);
+}
+.dz-g {
+  font-size: var(--t-3xs);
+  color: var(--fg-3);
+}
+
+@media (max-width: 1080px) {
+  .dz {
+    grid-column: 1 / -1;
+    order: 1;
+  }
+}
+
+@media (max-width: 720px) {
+  /* number + state on one row, the title gets the full width below */
+  .st-head {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'num state'
+      'title title';
+    align-items: end;
+  }
+  .st-num {
+    grid-area: num;
+  }
+  .st-title {
+    grid-area: title;
+  }
+  .st-state {
+    grid-area: state;
+    justify-self: end;
+  }
+  .st-title h2 {
+    font-size: clamp(30px, 11vw, 48px);
+  }
+  .st-lock {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+  }
+}
+
+@media (max-width: 480px) {
+  /* let the mode line wrap to two rows rather than truncate */
+  .hero-strip {
+    height: auto;
+    min-height: 32px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    white-space: normal;
+  }
+  .hs-r {
+    align-items: flex-start;
+    line-height: 1.5;
+  }
+  .hs-r .led {
+    margin-top: 4px;
+    flex: none;
+  }
+  .hs-t {
+    white-space: normal;
+  }
+}
+
+/* stepper: a long stage name never runs into its state label */
+.step-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1280px) and (min-width: 721px) {
+  .step a {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .step-name {
+    font-size: 15px;
+  }
+}

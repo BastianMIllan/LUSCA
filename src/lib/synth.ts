@@ -49,9 +49,9 @@ export function startSynth(dispatch: (m: ServerMsg) => void) {
   }
   const hello: Hello = {
     t: 'hello', mode: 'replay', serverTime: now, agents, stats,
-    sectors: SECTORS.map((s) => ({ id: s.id, pages: 40, tokens: 0, frontier: 600, agents: 3 })),
+    sectors: SECTORS.map((s) => ({ id: s.id, pages: [61, 58, 49, 37, 44, 66, 41, 56][s.id], tokens: 0, frontier: 600, agents: 3 })),
     domains, recent: [], traces: [], loss: [], samples: [], neurons: [],
-    model: { name: 'SEPIA-0', params: 186912, arch: 'char-MLP · ctx 16 · emb 24 · hidden 384 · tanh', vocab: 96, step: 0, loss: 0, val: null, corpusChars: 0, stepsPerSec: 0 },
+    model: { name: 'SEPIA-0', params: 187104, arch: 'char-MLP · ctx 16 · emb 24 · hidden 384 · tanh', vocab: 96, step: 0, loss: 0, val: null, corpusChars: 0, stepsPerSec: 0 },
   }
   dispatch(hello)
   const order: AgentState[] = ['seek', 'fetch', 'parse', 'taste', 'dedupe', 'store']
@@ -70,7 +70,8 @@ export function startSynth(dispatch: (m: ServerMsg) => void) {
         const host = sameSector.length ? pick(sameSector) : pick(hosts)
         a.host = host
         a.url = `https://${host}${pick(PATHS[host])}?v=${Math.floor(Math.random() * 1e6)}`
-        a.title = a.url.split('/').filter(Boolean).pop() ?? host
+        const slug = a.url.split('?')[0].split('/').filter(Boolean).pop() ?? host
+        a.title = slug.replace(/[-_]+/g, ' ').replace(/\.html?$/, '').replace(/^\d+$/, `${host} thread`)
       }
       a.state = st
       a.since = t
@@ -90,6 +91,14 @@ export function startSynth(dispatch: (m: ServerMsg) => void) {
         stats.pages++
         const tokens = 300 + Math.floor(Math.random() * 3000)
         stats.tokens += tokens
+        a.tokens += tokens
+        a.lastScore = 0.5 + Math.random() * 0.5
+        const sec = hello.sectors[sectorForHost(a.host, a.sector)]
+        if (sec) {
+          sec.pages++
+          sec.tokens += tokens
+        }
+        if (stats.pages % 10 === 0) dispatch({ t: 'stats', stats: { ...stats }, sectors: hello.sectors.map((x) => ({ ...x })) })
         const page: PageRecord = {
           id: String(t + i), url: a.url, host: a.host, title: a.title ?? a.host, sector: sectorForHost(a.host, a.sector), agentId: a.id,
           depth: 2, score: 0.5 + Math.random() * 0.5, tokens, bytes: 90000, links: 40, simhash: '0', terms: [pick(TERMS), pick(TERMS)],
@@ -97,7 +106,12 @@ export function startSynth(dispatch: (m: ServerMsg) => void) {
         }
         dispatch({ t: 'page', page })
       }
-      if (st === 'reject' && a.url && a.host) dispatch({ t: 'reject', agentId: a.id, url: a.url, host: a.host, reason: 'low relevance', score: 0.2, ts: t })
+      if (st === 'reject' && a.url && a.host) {
+        a.rejected++
+        a.lastScore = 0.1 + Math.random() * 0.24
+        stats.rejected++
+        dispatch({ t: 'reject', agentId: a.id, url: a.url, host: a.host, reason: `dropped — low relevance ${a.lastScore.toFixed(2)} (needs 0.35)`, score: a.lastScore, ts: t })
+      }
       const dwell: Record<string, number> = { seek: 300, fetch: 900, parse: 450, taste: 600, dedupe: 350, store: 500, reject: 500 }
       next[i] = t + (dwell[st] ?? 400) * (0.6 + Math.random() * 0.8)
       phase[i] = st === 'store' || st === 'reject' ? 0 : phase[i] + 1
