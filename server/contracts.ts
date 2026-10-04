@@ -52,7 +52,7 @@ export interface CrawlerApi {
 
 /** server/trainer/trainer.ts — `export function createTrainer(opts): TrainerApi` */
 export interface TrainerOptions {
-  dataDir: string;            // checkpoint path server/data/sepia.ckpt.json (or .bin)
+  dataDir: string;            // checkpoint lives at <dataDir>/sepia.ckpt (binary)
   emit: Emit;                 // loss + sample messages
 }
 

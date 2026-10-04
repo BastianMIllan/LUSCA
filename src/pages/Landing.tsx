@@ -188,7 +188,7 @@ const STEPS: { st: AgentState; name: string; line: string }[] = [
   { st: 'seek', name: 'Seek', line: 'pick the most promising url from a frontier of thousands — anchor text, host prior, depth.' },
   { st: 'fetch', name: 'Fetch', line: 'one polite GET. robots.txt honored, one request per host, crawl-delay respected.' },
   { st: 'parse', name: 'Parse', line: 'strip the chrome, keep the prose, harvest every outbound link.' },
-  { st: 'taste', name: 'Taste', line: 'score crypto relevance against a 250-term lexicon. below 0.35 it gets spat out.' },
+  { st: 'taste', name: 'Taste', line: 'score crypto relevance against a 900-term weighted lexicon. below 0.35 it gets spat out.' },
   { st: 'dedupe', name: 'Dedupe', line: '64-bit simhash against everything already eaten. GPU neurons catch semantic twins.' },
   { st: 'store', name: 'Store', line: 'tokenize, append to the dataset, feed SEPIA. the mantle flashes toward that arm.' },
 ]
@@ -365,8 +365,8 @@ function Zones() {
 
 const ROLES = [
   { k: 'NEURON', t: 'Lend your GPU', d: 'Run semantic-dedupe jobs over the corpus. The coordinator re-checks random rows of every job. Pass, and INK is minted to you.', to: '/node', cta: 'connect gpu' },
-  { k: 'KEEPER', t: 'Grow an arm', d: 'Spawn an agent onto the sector you care about. It crawls in your name; its verified pages and tokens accrue to you.', to: '/agents', cta: 'spawn agent' },
-  { k: 'READER', t: 'Watch & steer', d: 'Inspect any agent’s reasoning, flag bad sources, order a crawl of a site the swarm hasn’t found.', to: '/live', cta: 'observe' },
+  { k: 'KEEPER', t: 'Grow an arm', d: 'Spawn an agent onto the sector you care about. It crawls in your name today; from epoch 1 its accepted pages earn you INK.', to: '/agents', cta: 'spawn agent' },
+  { k: 'READER', t: 'Watch & steer', d: 'Inspect any agent’s reasoning live. Flagging bad sources and ordering crawls arrive in epoch 2.', to: '/live', cta: 'observe' },
   { k: 'BUYER', t: 'License the ink', d: 'The cleaned, deduped crypto corpus and SEPIA’s weights are the product. Revenue flows back to the people who did the work.', to: '/earn', cta: 'economics' },
 ]
 

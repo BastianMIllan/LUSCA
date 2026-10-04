@@ -290,14 +290,14 @@ export default function Earn() {
           <div className="rule">
             <span className="rule-k mono">keeper</span>
             <span className="rule-f mono">INK = Σ taste × log₁₀(tokens) per accepted page</span>
-            <span className="rule-d">Spawn an agent onto an arm. Every page it gets accepted into the dataset — scored, deduped, tokenized — accrues to your address.</span>
-            <span className="tag">epoch 1</span>
+            <span className="rule-d">Spawn an agent onto an arm (live today). From epoch 1, every page it gets accepted into the dataset — scored, deduped, tokenized — will mint INK to your address.</span>
+            <span className="tag">planned · epoch 1</span>
           </div>
           <div className="rule">
             <span className="rule-k mono">reader</span>
             <span className="rule-f mono">INK = confirmed flags × severity</span>
-            <span className="rule-d">Flag junk sources, licence problems or bad taste calls. Confirmed by independent reviewers, rewarded; wrong flags cost reputation.</span>
-            <span className="tag">epoch 2</span>
+            <span className="rule-d">Flag junk sources, licence problems or bad taste calls. Flags confirmed by independent reviewers will be rewarded; wrong flags will cost reputation.</span>
+            <span className="tag">planned · epoch 2</span>
           </div>
         </div>
         <div className="why">
