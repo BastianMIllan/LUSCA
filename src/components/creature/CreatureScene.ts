@@ -287,7 +287,7 @@ export class CreatureScene {
     }
     for (let j = 0; j < SEG; j++) {
       const s = j / (SEG - 1)
-      this.radius[j] = R0 * Math.pow(1 - s, 1.15) + 0.014
+      this.radius[j] = R0 * Math.pow(1 - s, 1.25) * (1 + 0.35 * Math.exp(-s * 9)) + 0.014
     }
 
     this.buildDial()
@@ -794,25 +794,27 @@ export class CreatureScene {
     const cv = document.createElement('canvas')
     cv.width = cv.height = 128
     const x = cv.getContext('2d')!
-    x.fillStyle = '#ff4d00'
+    const grad = x.createRadialGradient(64, 64, 6, 64, 64, 62)
+    grad.addColorStop(0, '#ffd9c2')
+    grad.addColorStop(0.35, '#ff7a33')
+    grad.addColorStop(0.8, '#ff4d00')
+    grad.addColorStop(1, 'rgba(255,77,0,0)')
+    x.fillStyle = grad
     x.beginPath()
-    x.arc(64, 64, 58, 0, TAU)
+    x.arc(64, 64, 62, 0, TAU)
     x.fill()
-    x.fillStyle = '#ffb38a'
-    x.beginPath()
-    x.arc(64, 64, 58, Math.PI * 1.1, Math.PI * 1.6)
-    x.lineWidth = 6
-    x.strokeStyle = '#ffd2b8'
-    x.stroke()
+    // horizontal slit pupil, rounded ends
     x.fillStyle = '#050505'
-    x.fillRect(18, 54, 92, 20)
+    x.beginPath()
+    x.ellipse(64, 64, 34, 6.5, 0, 0, TAU)
+    x.fill()
     const tex = new THREE.CanvasTexture(cv)
     tex.colorSpace = THREE.SRGBColorSpace
     for (const side of [-1, 1]) {
       const sm = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })
       const s = new THREE.Sprite(sm)
-      s.position.set(side * 0.78, 1.22, 0.5)
-      s.scale.set(0.36, 0.36, 1)
+      s.position.set(side * 0.74, 1.18, 0.56)
+      s.scale.set(0.3, 0.3, 1)
       s.renderOrder = 8
       this.eyes.push(s)
       this.scene.add(s)
@@ -1365,7 +1367,7 @@ export class CreatureScene {
     if (t > this.blinkAt) {
       const k = (t - this.blinkAt) / 0.16
       const s = k < 1 ? Math.abs(1 - 2 * k) : 1
-      for (const e of this.eyes) e.scale.set(0.36, 0.36 * Math.max(0.08, s), 1)
+      for (const e of this.eyes) e.scale.set(0.3, 0.3 * Math.max(0.08, s), 1)
       if (k >= 1) this.blinkAt = t + 2.5 + Math.random() * 5
     }
 
@@ -1439,20 +1441,20 @@ export class CreatureScene {
       const ph = i * 1.71
       const reach = this.armReach[i]
       const curlAmp = 0.9 + 0.35 * Math.sin(t * 0.31 + i * 1.3)
-      const tipCurl = (i % 2 ? 1 : -1) * (2.6 + 1.6 * Math.sin(t * 0.23 + i * 2.1)) * (1 - reach * 0.75)
+      const tipCurl = (i % 2 ? 1 : -1) * (4.2 + 2.2 * Math.sin(t * 0.23 + i * 2.1)) * (1 - reach * 0.75)
       const len = L * (1 + 0.035 * Math.sin(t * 0.5 + i) + reach * 0.1)
       let dir = a0 + 0.12 * Math.sin(t * 0.4 + ph)
       let x = Math.cos(a0) * HUB_R
       let z = Math.sin(a0) * HUB_R
       for (let j = 0; j < SEG; j++) {
         const s = j * ds
-        const y = 0.12 + 0.32 * Math.sin(TAU * (0.75 * s - 0.11 * t) + ph) * s - 0.22 * s * s + reach * 0.5 * s * s
+        const y = 0.1 + 0.11 * Math.sin(TAU * (0.75 * s - 0.11 * t) + ph) * s - 0.3 * s * s + reach * 0.32 * s * s
         p[j * 3] = x
         p[j * 3 + 1] = y
         p[j * 3 + 2] = z
         // curvature: travelling wave + curling tip, bent toward the reach target
         const wave = curlAmp * Math.sin(TAU * (1.15 * s - 0.16 * t) + ph) * (0.25 + s)
-        const curl = tipCurl * Math.pow(s, 3.2)
+        const curl = tipCurl * Math.pow(s, 2.6)
         dir += (wave + curl) * ds * 1.15
         if (reach > 0.01) dir = lerpAngle(dir, this.armReachAngle[i], reach * 0.06 * (0.3 + s))
         const step = len * ds
