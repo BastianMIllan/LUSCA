@@ -837,7 +837,8 @@
   .pipe-cell:nth-child(n + 6) {
     border-top: 1px solid var(--line);
   }
-  .pipe-arrow {
+  .pipe-arrow,
+  .pipe-cv {
     display: none;
   }
   .pipe-v {

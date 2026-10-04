@@ -14,7 +14,7 @@ import './observatory.css'
 export default function Observatory() {
   const [pinned, setPinned] = useState<number | null>(null)
   const [auto, setAuto] = useState<number | null>(null)
-  const lastSwitch = useRef(0)
+  const lastSwitch = useRef(-Infinity)
   const stats = useSampled((s) => s.stats, 400)
   const conn = useSampled((s) => s.conn, 500)
 
