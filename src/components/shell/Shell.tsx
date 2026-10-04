@@ -4,6 +4,7 @@ import { Logo } from './Logo'
 import { Boot } from './Boot'
 import { useLive } from '@/lib/store'
 import { useWallet, shortAddr } from '@/lib/wallet'
+import { useSonar } from '@/lib/sonar'
 import { fmtCompact, fmtClock, fmtGflops, fmtInt } from '@/lib/format'
 import './shell.css'
 
@@ -75,6 +76,7 @@ function StatusBar() {
   const stats = useLive((s) => s.stats)
   const model = useLive((s) => s.model)
   const conn = useLive((s) => s.conn)
+  const sonar = useSonar()
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000)
@@ -105,6 +107,9 @@ function StatusBar() {
         <b>{stats.neurons}</b> neurons · {fmtGflops(stats.gflops)}
       </span>
       <span className="sb-fill" />
+      <button className={`sb-seg sb-btn ${sonar.on ? 'on' : ''}`} onClick={sonar.toggle} aria-pressed={sonar.on} title="Sonar: hear pages being swallowed">
+        sonar {sonar.on ? 'on' : 'off'}
+      </button>
       <span className="sb-seg hide-sm">{fmtCompact(stats.pagesPerMin, 0)} pg/min</span>
       <span className="sb-seg">{fmtClock(now)} UTC</span>
     </footer>

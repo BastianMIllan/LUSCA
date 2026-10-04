@@ -348,3 +348,20 @@
   background: var(--hot);
   transition: width 95ms linear;
 }
+
+.sb-btn {
+  font-family: var(--f-mono);
+  font-size: var(--t-2xs);
+  letter-spacing: 0.04em;
+  color: var(--fg-2);
+  text-transform: lowercase;
+  height: 100%;
+  border-left: 1px solid var(--line);
+}
+.sb-btn:hover {
+  color: var(--fg);
+  background: var(--bg-2);
+}
+.sb-btn.on {
+  color: var(--hot);
+}

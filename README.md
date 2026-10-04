@@ -1,32 +1,87 @@
-# React + TypeScript + Vite
+# LUSCA — eight arms, one mind
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A living swarm of autonomous agents that reads the crypto web, keeps only signal, and trains a
+language model from scratch — while you watch every arm think. Plug in your GPU through the
+browser and earn INK for work the network can verify.
 
-Currently, two official plugins are available:
+> LUSCA is a legendary giant octopus said to live in the blue holes of the Bahamas. Two-thirds of an
+> octopus's neurons live in its arms; each arm tastes, decides and grabs on its own. So do our agents.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Run it
 
-## React Compiler
+Requires Node 20+ (tested on Node 24).
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Open **http://localhost:5173**. `npm run dev` starts both:
+
+| process | port | what |
+|---|---|---|
+| `server` (tsx) | 8787 | crawler agents, SEPIA trainer, GPU neuron coordinator, REST + WebSocket |
+| `web` (vite) | 5173 | the app (proxies `/api` and `/ws` to 8787) |
+
+Production-style single process (builds the frontend and serves it from the API server):
+
+```bash
+npm start            # → http://localhost:8787
+```
+
+### Environment
+
+| var | default | |
+|---|---|---|
+| `PORT` | `8787` | API/WebSocket port |
+| `LUSCA_AGENTS` | `24` | genesis agents (3 per arm) |
+| `LUSCA_PACE` | `1` | visual pacing of agent steps (0 = full speed) |
+| `LUSCA_DATA` | `server/data` | dataset, model checkpoint, INK ledger |
+
+### Other commands
+
+```bash
+npm run typecheck                       # client + server
+npm run record                          # record 150 s of the live feed → public/replay/session.json
+npx tsx scripts/neuron.ts               # desktop (CPU) neuron: joins the network, does verified jobs
+```
+
+## What is real
+
+Everything on screen is driven by the running system — nothing is a canned animation.
+
+- **Crawler** (`server/crawler`): 24 agents on 8 arms (sectors) really fetch the crypto web.
+  `robots.txt` honored, identifies as `LuscaBot`, one request per host, crawl-delay respected,
+  2 MB cap, HTML only. Each agent seeks → fetches → parses → **tastes** (crypto-relevance score
+  from a weighted lexicon) → dedupes (64-bit SimHash) → stores (GPT tokenizer count), narrating
+  every decision as a trace. Accepted pages are appended to `server/data/dataset.jsonl`.
+- **SEPIA-0** (`server/trainer`): a character-level MLP language model trained continuously in a
+  worker thread on the accepted text. Real backprop, Adam, checkpoints. Loss curve and samples
+  stream to the UI; `/sepia` lets you talk to it.
+- **Neurons** (`src/lib/gpu`, `server/neurons`): the browser detects your GPU with WebGPU,
+  benchmarks it with a tiled WGSL matmul, assigns a depth zone (EPI → HADAL), then runs
+  semantic near-duplicate jobs over the corpus on your GPU. The coordinator re-computes random
+  rows of every job on CPU; pass → INK. Results flag real duplicates in the dataset.
+- **Replay**: if no server is reachable, the client replays a recorded real session
+  (`public/replay/session.json`); with no recording either, a clearly-labelled `SIM` feed runs.
+
+## Map
+
+```
+shared/        wire protocol, sectors (8 arms), vectorizer — used by server + client
+server/        index.ts (HTTP + WS), crawler/, trainer/, neurons/
+scripts/       record.ts (replay capture), neuron.ts (desktop neuron)
+src/
+  components/creature/   the WebGL octopus (three.js, point-cloud body, live filaments)
+  components/obs/        observatory panels: roster, inspector, pipeline, tape
+  components/shell/      top bar, status bar, logo, boot sequence
+  lib/                   live connection, store, bus, hooks, wallet, gpu/
+  pages/                 Landing, Observatory, Agents, Node, Sepia, Earn, Docs, NotFound
+DESIGN.md      the design system
+```
+
+## Notes
+
+- Testnet. INK are points for verified work — not a token, not a security, not a promise of money.
+- Wallet connect (Phantom) only reads your address to attribute INK. LUSCA never asks for a
+  signature or a transaction.
