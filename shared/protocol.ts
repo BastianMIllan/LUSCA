@@ -1,0 +1,242 @@
+// LUSCA wire protocol — the single contract between server (crawler, trainer,
+// neuron coordinator) and client (observatory, node, model pages).
+// Transport: one WebSocket at /ws carrying JSON messages, plus a few REST routes.
+
+/** Lifecycle of one agent ("sucker") as it works a page. */
+export type AgentState =
+  | 'idle'    // waiting for a frontier slot
+  | 'seek'    // choosing the next URL from the frontier
+  | 'fetch'   // HTTP GET in flight
+  | 'parse'   // extracting text + links
+  | 'taste'   // scoring crypto relevance (octopus suckers taste what they touch)
+  | 'dedupe'  // simhash near-duplicate check
+  | 'store'   // tokenized and appended to the dataset
+  | 'reject'  // page dropped (low score / dup / robots / non-html)
+  | 'error'   // fetch failed
+  | 'sleep';  // politeness backoff
+
+export interface AgentInfo {
+  id: number;            // global index 0..N-1
+  code: string;          // display id, e.g. "II·07" (sector roman · slot)
+  name: string;          // lowercase handle, e.g. "vesper"
+  sector: number;        // 0..7 — which of the 8 arms it lives on
+  slot: number;          // position along the arm (0 = near the mantle)
+  state: AgentState;
+  since: number;         // ms epoch when `state` began
+  url: string | null;    // current target
+  host: string | null;
+  title: string | null;
+  pages: number;         // accepted pages
+  tokens: number;        // tokens contributed
+  rejected: number;
+  errors: number;
+  lastScore: number | null;
+  origin: 'genesis' | 'spawned';
+  owner: string | null;  // wallet/handle for spawned agents
+}
+
+export interface PageRecord {
+  id: string;            // stable hash of the normalized url
+  url: string;
+  host: string;
+  title: string;
+  sector: number;
+  agentId: number;
+  depth: number;         // hops from a seed
+  score: number;         // crypto relevance 0..1
+  tokens: number;        // GPT-style token count of cleaned text
+  bytes: number;         // raw html bytes
+  links: number;         // outlinks discovered on the page
+  simhash: string;       // 64-bit hex
+  terms: string[];       // top matched lexicon terms (for highlighting)
+  excerpt: string;       // first ~420 chars of cleaned text
+  ts: number;
+}
+
+/** One step of an agent's reasoning — rendered as a live decision trace. */
+export interface Trace {
+  agentId: number;
+  ts: number;
+  step: AgentState;
+  msg: string;                       // human sentence, e.g. "tasted 0.91 — strong: zk-rollup, calldata"
+  data?: Record<string, string | number | boolean | null>;
+}
+
+export interface FrontierPick {
+  url: string;
+  score: number;         // priority used by the frontier
+  why: string;           // short reason, e.g. "anchor 'EIP-4844' · host prior 0.9 · depth 2"
+}
+
+export interface DomainInfo {
+  host: string;
+  sector: number;
+  pages: number;
+  tokens: number;
+  frontier: number;      // queued urls on this host
+  avgScore: number;
+  firstSeen: number;
+  discovered: boolean;   // true if admitted by an agent (not a seed host)
+}
+
+export interface SectorInfo {
+  id: number;
+  pages: number;
+  tokens: number;
+  frontier: number;
+  agents: number;
+}
+
+export interface LossPoint {
+  step: number;
+  loss: number;          // train loss (nats/char)
+  val: number | null;    // validation loss
+  tokens: number;        // chars seen so far
+  ts: number;
+}
+
+export interface ModelInfo {
+  name: string;          // "SEPIA-0"
+  params: number;
+  arch: string;          // e.g. "char-MLP · ctx 16 · emb 24 · hidden 384"
+  vocab: number;
+  step: number;
+  loss: number;
+  val: number | null;
+  corpusChars: number;
+  stepsPerSec: number;
+}
+
+export interface Stats {
+  pages: number;
+  tokens: number;
+  bytes: number;
+  domains: number;
+  frontier: number;
+  rejected: number;
+  dupes: number;
+  errors: number;
+  agentsActive: number;
+  agentsTotal: number;
+  pagesPerMin: number;
+  tokensPerMin: number;
+  uptime: number;        // seconds
+  neurons: number;       // connected GPU nodes
+  gflops: number;        // summed benchmarked GFLOPS of connected neurons
+  jobsDone: number;
+  jobsVerified: number;
+  inkIssued: number;     // total INK points issued
+}
+
+/** GPU neuron (a browser or desktop node contributing compute). */
+export type Zone = 'EPI' | 'MESO' | 'BATHY' | 'ABYSSO' | 'HADAL';
+
+export interface NeuronInfo {
+  id: string;
+  label: string;         // e.g. "NVIDIA · ampere"
+  zone: Zone;
+  gflops: number;
+  jobs: number;
+  verified: number;
+  failed: number;
+  ink: number;
+  wallet: string | null;
+  connectedAt: number;
+  kind: 'browser' | 'desktop';
+}
+
+/**
+ * Semantic dedupe job: cosine similarity between `rows` new page vectors and a
+ * corpus block of `cols` vectors (hashed bag-of-words, L2 normalized, `dim` dims).
+ * Neuron returns, per row, the best match index + similarity.
+ */
+export interface SimJob {
+  id: string;
+  kind: 'simmatrix';
+  dim: number;
+  rows: number;
+  cols: number;
+  a: string;             // base64 Float32Array rows*dim (row-major)
+  b: string;             // base64 Float32Array cols*dim (row-major)
+  rowIds: string[];      // page ids for rows
+  colIds: string[];      // page ids for cols
+  flops: number;         // 2*rows*cols*dim
+  issuedAt: number;
+}
+
+export interface SimResult {
+  id: string;
+  best: number[];        // per row: index into cols
+  sim: number[];         // per row: cosine similarity
+  ms: number;            // kernel wall time
+}
+
+export interface InkEvent {
+  neuronId: string;
+  jobId: string;
+  ink: number;
+  verified: boolean;     // spot-check passed
+  reason: string;
+  ts: number;
+}
+
+export interface Hello {
+  t: 'hello';
+  mode: 'live' | 'replay';
+  serverTime: number;
+  agents: AgentInfo[];
+  stats: Stats;
+  sectors: SectorInfo[];
+  domains: DomainInfo[];
+  recent: PageRecord[];          // newest first, up to 60
+  traces: Trace[];               // newest first, up to 120
+  loss: LossPoint[];             // full (downsampled) history
+  model: ModelInfo;
+  samples: { step: number; text: string }[];
+  neurons: NeuronInfo[];
+}
+
+export type ServerMsg =
+  | Hello
+  | { t: 'agent'; agent: AgentInfo }
+  | { t: 'trace'; trace: Trace }
+  | { t: 'page'; page: PageRecord }
+  | { t: 'reject'; agentId: number; url: string; host: string; reason: string; score: number | null; ts: number }
+  | { t: 'discover'; agentId: number; from: string; picks: FrontierPick[]; total: number; ts: number }
+  | { t: 'domain'; domain: DomainInfo }
+  | { t: 'stats'; stats: Stats; sectors: SectorInfo[] }
+  | { t: 'loss'; point: LossPoint; model: ModelInfo }
+  | { t: 'sample'; step: number; text: string }
+  | { t: 'neurons'; neurons: NeuronInfo[] }
+  | { t: 'job'; job: SimJob }                       // sent only to the neuron it is assigned to
+  | { t: 'ink'; event: InkEvent }                   // broadcast
+  | { t: 'neuron.ok'; neuron: NeuronInfo }          // reply to register
+  | { t: 'error'; msg: string };
+
+export type ClientMsg =
+  | { t: 'neuron.register'; label: string; zone: Zone; gflops: number; kind: 'browser' | 'desktop'; wallet: string | null; adapter: Record<string, string> }
+  | { t: 'job.request' }
+  | { t: 'job.result'; result: SimResult }
+  | { t: 'neuron.leave' }
+  | { t: 'ping' };
+
+// REST
+// GET  /api/hello                 -> Hello (same payload as the ws greeting)
+// GET  /api/agents/:id/traces     -> Trace[] (newest first, up to 200)
+// GET  /api/pages?sector=&q=      -> PageRecord[] (newest first, up to 200)
+// POST /api/generate {prompt, n}  -> { text: string, ms: number }   (sample from SEPIA)
+// POST /api/spawn {name, owner, sector} -> AgentInfo                (adds an agent to an arm)
+
+export const ZONES: { zone: Zone; name: string; depth: string; minGflops: number; vram: string; weight: number }[] = [
+  { zone: 'EPI',    name: 'Epipelagic',    depth: '0–200 m',        minGflops: 0,    vram: 'integrated / ≤6 GB', weight: 1 },
+  { zone: 'MESO',   name: 'Mesopelagic',   depth: '200–1,000 m',    minGflops: 400,  vram: '8 GB',              weight: 2 },
+  { zone: 'BATHY',  name: 'Bathypelagic',  depth: '1,000–4,000 m',  minGflops: 1500, vram: '12–16 GB',          weight: 4 },
+  { zone: 'ABYSSO', name: 'Abyssopelagic', depth: '4,000–6,000 m',  minGflops: 4000, vram: '24 GB',             weight: 8 },
+  { zone: 'HADAL',  name: 'Hadal',         depth: '6,000–11,000 m', minGflops: 9000, vram: '48 GB+',            weight: 16 },
+];
+
+export function zoneFor(gflops: number): Zone {
+  let z: Zone = 'EPI';
+  for (const t of ZONES) if (gflops >= t.minGflops) z = t.zone;
+  return z;
+}
