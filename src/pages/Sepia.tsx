@@ -1,8 +1,185 @@
+import { useEffect, useMemo, type ReactNode } from 'react'
+import { LossChart } from '@/components/sepia/LossChart'
+import { Talk } from '@/components/sepia/Talk'
+import { Samples } from '@/components/sepia/Samples'
+import { Dataset } from '@/components/sepia/Dataset'
+import { Architecture } from '@/components/sepia/Architecture'
+import { Roadmap } from '@/components/sepia/Roadmap'
+import { HP, LN_VOCAB, MIN_CORPUS, fmtSci, lrAt } from '@/components/sepia/model'
+import { useLossHistory } from '@/components/sepia/history'
+import { useSampled, useTween } from '@/lib/hooks'
+import { fmtCompact, fmtInt } from '@/lib/format'
+import '@/components/obs/parts.css'
+import './sepia.css'
+
 export default function Sepia() {
+  useEffect(() => {
+    document.title = 'Sepia — LUSCA'
+  }, [])
+
+  const model = useSampled((s) => s.model, 300)
+  const conn = useSampled((s) => s.conn, 500)
+  const loss = useLossHistory(600)
+  const last = loss.length ? loss[loss.length - 1] : null
+  const seen = last ? last.tokens : model.step * HP.batch
+  const epochs = model.corpusChars > 0 ? seen / model.corpusChars : 0
+  const lastVal = useMemo(() => {
+    for (let i = loss.length - 1; i >= 0; i--) if (loss[i].val !== null) return loss[i].val
+    return model.val
+  }, [loss, model.val])
+  const trained = model.step > 0 && model.loss > 0
+  const ppl = trained ? Math.exp(model.loss) : null
+  const params = model.params
+
+  const mode =
+    conn === 'live'
+      ? { tag: 'LIVE', text: model.step > 0 ? 'training right now on the coordinator' : 'online · waiting for corpus', led: 'on pulse' }
+      : conn === 'replay'
+        ? { tag: 'REPLAY', text: 'a recorded real run · generation offline', led: 'white pulse' }
+        : conn === 'offline'
+          ? { tag: 'SIM', text: 'synthetic loss feed · no model attached', led: 'white' }
+          : { tag: 'LINKING', text: 'reaching the coordinator', led: 'white pulse' }
+
   return (
-    <section style={{ padding: 48 }}>
-      <div className="label">placeholder</div>
-      <h1 className="display" style={{ fontSize: 'var(--t-4xl)' }}>Sepia</h1>
+    <div className="sp">
+      <header className="sp-hero">
+        <HeroCurve />
+        <div className="sp-hero-bar mono">
+          <span>
+            <span className="hot">04</span> / model · cephalopod ink
+          </span>
+          <span className="sp-mode" role="status">
+            <span className={`led ${mode.led}`} />
+            <b>{mode.tag}</b>
+            <span className="sp-mode-t">· {mode.text}</span>
+          </span>
+        </div>
+
+        <div className="sp-hero-main">
+          <div className="sp-hero-l">
+            <h1 className="display sp-title">
+              SEPIA<span className="sp-dash">-</span>0
+            </h1>
+            <p className="sp-kicker mono">a language model growing from what eight arms read</p>
+          </div>
+          <aside className="sp-hero-r" aria-label="how unsure SEPIA is right now">
+            <div className="label">uncertainty · perplexity</div>
+            <div className="sp-ppl">
+              <span className="sp-ppl-v num">{ppl ? ppl.toFixed(1) : '96'}</span>
+              <span className="sp-ppl-of num">/ 96</span>
+            </div>
+            <p className="sp-ppl-t">
+              {ppl ? (
+                <>
+                  before each character it is torn between about <b>{Math.max(1, Math.round(ppl))}</b> of its 96 symbols. a blindfolded guess would be torn between all 96. it is small, it babbles, and it is getting less unsure.
+                </>
+              ) : (
+                <>untrained, it is torn between all 96 symbols — every character is a blindfolded guess. training starts once the arms bring back {fmtInt(MIN_CORPUS)} characters.</>
+              )}
+            </p>
+          </aside>
+        </div>
+
+        <div className="sp-tiles">
+          <Tile label="step" value={model.step} fmt={(v) => fmtInt(v)} sub={`lr ${fmtSci(lrAt(model.step))}`} />
+          <Tile label="train loss" value={trained ? model.loss : null} fmt={(v) => v.toFixed(3)} sub={trained ? `${(model.loss / Math.LN2).toFixed(2)} bits/char` : `random = ${LN_VOCAB.toFixed(3)}`} hot />
+          <Tile label="val loss" value={lastVal ?? null} fmt={(v) => v.toFixed(3)} sub={lastVal != null && trained ? `gap ${lastVal - model.loss >= 0 ? '+' : '−'}${Math.abs(lastVal - model.loss).toFixed(3)}` : `every ${HP.valEvery} steps`} />
+          <Tile label="params" value={params || null} fmt={(v) => fmtInt(v)} sub={params ? `${fmtInt((params * 4) / 1024)} KB of float32` : 'awaiting trainer'} />
+          <Tile label="corpus" value={model.corpusChars} fmt={(v) => fmtCompact(v)} unit="ch" sub={model.corpusChars >= MIN_CORPUS ? 'accepted text in memory' : model.step > 0 ? 'not reported by this feed' : `needs ${fmtCompact(MIN_CORPUS, 0)} to start`} />
+          <Tile label="steps / sec" value={model.stepsPerSec || null} fmt={(v) => v.toFixed(1)} sub={`batch ${HP.batch} · cpu`} />
+          <Tile label="chars seen" value={seen} fmt={(v) => fmtCompact(v)} sub={epochs > 0 ? `${epochs < 10 ? epochs.toFixed(2) : epochs.toFixed(0)} passes over corpus` : 'one prediction per char'} />
+        </div>
+      </header>
+
+      <Section n="01" id="sp-loss" title="Loss" kicker={`train loss every ${HP.lossEvery} steps, validation every ${HP.valEvery}. the dashed line is a blindfolded guess — everything below it is learning.`}>
+        <LossChart />
+      </Section>
+
+      <Section n="02" id="sp-talk" title="Talk to Sepia" kicker="it remembers 16 characters and has never been told what a word means. ask anyway.">
+        <Talk />
+      </Section>
+
+      <Section n="03" id="sp-samples" title="Samples" kicker={`every ${HP.sampleEvery} steps it writes ${HP.sampleLen} characters on its own. compare the oldest with the newest — the babble sharpens into crypto-speak.`}>
+        <Samples />
+      </Section>
+
+      <Section n="04" id="sp-data" title="Dataset" kicker="every page an arm accepts becomes training text. this is SEPIA's entire reading list.">
+        <Dataset />
+      </Section>
+
+      <Section n="05" id="sp-arch" title="Architecture" kicker="no attention, no tokenizer. a lookup table, one hidden layer and a softmax over 96 symbols.">
+        <Architecture />
+      </Section>
+
+      <Section n="06" id="sp-road" title="Roadmap" kicker="three stages. honest tags. no dates.">
+        <Roadmap />
+      </Section>
+    </div>
+  )
+}
+
+function Section({ n, id, title, kicker, children }: { n: string; id: string; title: string; kicker: string; children: ReactNode }) {
+  return (
+    <section className="sp-sec" aria-labelledby={id}>
+      <div className="sp-sh">
+        <span className="sp-sh-i mono">
+          <span className="hot">{n}</span> /
+        </span>
+        <h2 id={id} className="display sp-sh-t">
+          {title}
+        </h2>
+        <p className="sp-sh-k mono">{kicker}</p>
+      </div>
+      {children}
     </section>
   )
 }
+
+function Tile({ label, value, fmt, sub, hot, unit }: { label: string; value: number | null; fmt: (v: number) => string; sub?: ReactNode; hot?: boolean; unit?: string }) {
+  const v = useTween(value ?? 0, 0.14)
+  return (
+    <div className={`sp-tile ${hot ? 'hot-tile' : ''}`}>
+      <span className="label">{label}</span>
+      <span className="sp-tile-v num">
+        {value === null ? '—' : fmt(v)}
+        {unit && value !== null && <span className="sp-tile-u">{unit}</span>}
+      </span>
+      {sub && <span className="sp-tile-s mono">{sub}</span>}
+    </div>
+  )
+}
+
+/** The real loss curve, drawn huge and faint behind the title. */
+function HeroCurve() {
+  const loss = useLossHistory(1500)
+  const d = useMemo(() => {
+    if (loss.length < 2) return ''
+    const step = Math.max(1, Math.floor(loss.length / 240))
+    const pts = loss.filter((_, i) => i % step === 0 || i === loss.length - 1)
+    const x0 = Math.log10(Math.max(1, pts[0].step))
+    const x1 = Math.log10(Math.max(pts[0].step + 1, pts[pts.length - 1].step))
+    let lo = Infinity
+    let hi = -Infinity
+    for (const p of pts) {
+      lo = Math.min(lo, p.loss)
+      hi = Math.max(hi, p.loss)
+    }
+    hi = Math.max(hi, LN_VOCAB)
+    let v = pts[0].loss
+    return pts
+      .map((p, i) => {
+        v += (i ? 0.25 : 1) * (p.loss - v)
+        const x = ((Math.log10(Math.max(1, p.step)) - x0) / (x1 - x0 || 1)) * 1000
+        const y = 40 + (1 - (v - lo) / (hi - lo || 1)) * 320
+        return `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`
+      })
+      .join('')
+  }, [loss])
+  if (!d) return null
+  return (
+    <svg className="sp-hero-curve" viewBox="0 0 1000 400" preserveAspectRatio="none" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  )
+}
+
