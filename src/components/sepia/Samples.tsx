@@ -95,7 +95,7 @@ export function Samples() {
                 <div className="smp-words mono">
                   <span className="label">crypto words spelled</span>
                   <span className="smp-wc num">{r.hits.length}</span>
-                  <span className="smp-wl">{r.hits.length ? r.hits.slice(0, 8).join(' · ') : 'none yet — still babbling'}</span>
+                  <span className="smp-wl">{r.hits.length ? r.hits.slice(0, 8).join(' · ') : 'No recognizable words yet'}</span>
                 </div>
               </div>
             </li>

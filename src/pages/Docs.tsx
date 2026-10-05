@@ -232,8 +232,9 @@ export default function Docs() {
   const jump = useRef<string | null>(null)
 
   useEffect(() => {
-    document.title = 'Docs — LUSCA'
-  }, [])
+    const meta = DOC_SECTIONS.find((s) => s.slug === active) ?? DOC_SECTIONS[0]
+    document.title = `${meta.title} — LUSCA Docs`
+  }, [active])
 
   // Build the on-this-page index from the rendered sub-headings (content is static).
   useEffect(() => {

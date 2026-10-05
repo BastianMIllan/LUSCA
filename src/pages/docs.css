@@ -1455,6 +1455,20 @@
   }
 }
 
+@media (max-width: 640px) {
+  .dsec-n {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .dx p > a:not([class]),
+  .dx li > a:not([class]),
+  .dx td > a:not([class]) {
+    padding: 12px 0;
+  }
+}
+
 @media (pointer: coarse) {
   .dcopy,
   .dtoc-top {

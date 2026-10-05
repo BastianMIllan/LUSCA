@@ -9,6 +9,9 @@ import { shortAddr, useWallet } from '@/lib/wallet'
 import { DASH, fmtDur, fmtInt } from '@/lib/format'
 import { PHASE_TEXT, STEP_NAMES, UNREACHABLE_TEXT, serverState, startEarning, usePhase } from './flow'
 import type { Phase } from './flow'
+
+/** After a failed payout refresh, keep showing the last server answer for this long. */
+const PAYOUT_FRESH_MS = 60_000
 import { deviceName, fmtG, fmtInk, scrollToId } from './util'
 
 function ledClass(phase: Phase): string {
@@ -139,9 +142,12 @@ function PayoutBlock() {
   const conn = useSampled((s) => s.conn, 500)
   const now = useNow(1000)
 
-  // A failed refresh hides the last values rather than presenting them as current.
-  const ov = overviewError ? null : overview
-  const wp = addr && !wallet.error ? wallet.data : null
+  // After a failed refresh, keep the last server snapshot for up to a minute, then hide it
+  // rather than present old values as current.
+  const ovFresh = overview != null && overviewAt != null && now - overviewAt < PAYOUT_FRESH_MS
+  const ov = overviewError ? (ovFresh ? overview : null) : overview
+  const wpFresh = wallet.data != null && wallet.at != null && now - wallet.at < PAYOUT_FRESH_MS
+  const wp = addr ? (wallet.error ? (wpFresh ? wallet.data : null) : wallet.data) : null
   const on = !!ov && ov.mode !== 'off'
   const period = on ? ov.period : null
   // Server clock minus client clock, so the countdown matches the server's period boundary.
@@ -313,7 +319,7 @@ export function EarningsPanel() {
         {phase === 'earning' && (
           <p className="earn-mode earn-mode-live">
             <span className="led on pulse" aria-hidden="true" />
-            Live. The server re-checks every job before it credits INK.
+            Live. The server spot-checks every job before it credits INK.
           </p>
         )}
         {phase === 'waiting' && (

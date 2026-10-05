@@ -68,6 +68,8 @@
 }
 .hero-top > :first-child {
   color: var(--hot);
+  white-space: nowrap;
+  flex: none;
 }
 .hero-top-r {
   margin-left: auto;
@@ -251,6 +253,7 @@
   margin-bottom: clamp(32px, 4vw, 56px);
 }
 .sec-i {
+  white-space: nowrap;
   align-self: start;
   font-size: var(--t-xs);
   letter-spacing: 0.14em;
@@ -1191,6 +1194,23 @@
   }
   .how-n {
     font-size: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .how-cta,
+  .foot-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .foot-links > div:not(.foot-note) {
+    gap: 0;
+  }
+  .faq-item dd a {
+    display: inline-block;
+    padding: 13px 0;
+    margin: -13px 0;
   }
 }
 

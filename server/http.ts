@@ -530,7 +530,7 @@ export function createHub(opts: HubOptions): Hub {
   const STREAM_RATE = Math.max(0, L.wsMaxBytesPerSec) // bytes/s, 0 = unlimited
   const STREAM_BURST = STREAM_RATE * STREAM_BURST_S
   const cspMode = opts.security?.csp ?? 'on'
-  const hstsMaxAge = Math.max(0, Math.floor(opts.security?.hstsMaxAge ?? 15_552_000))
+  const hstsMaxAge = Math.max(0, Math.floor(opts.security?.hstsMaxAge ?? 31_536_000))
   let modules: Modules | null = null
   const clients = new Set<Client>()
   const perIp = new Map<string, number>()
@@ -752,7 +752,21 @@ export function createHub(opts: HubOptions): Hub {
     }
   }
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD, perMessageDeflate: false, clientTracking: false })
+  // permessage-deflate for large frames only (the ~200 KB hello, snapshots); small stream
+  // messages stay raw. No context takeover keeps per-socket zlib memory flat. Clients that do
+  // not offer the extension (the neuron CLI) are unaffected.
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: WS_MAX_PAYLOAD,
+    perMessageDeflate: {
+      threshold: 4096,
+      zlibDeflateOptions: { level: 3 },
+      serverNoContextTakeover: true,
+      clientNoContextTakeover: true,
+      concurrencyLimit: 4,
+    },
+    clientTracking: false,
+  })
   wss.on('error', (e) => log.error('ws', e))
 
   function rawToString(data: RawData): string {
@@ -926,8 +940,10 @@ export function createHub(opts: HubOptions): Hub {
 
   function cspFor(req: http.IncomingMessage): string {
     // 'self' covers same-origin ws:/wss: only in CSP3 browsers: name the socket origin explicitly too.
+    // Over HTTPS only wss: is ever used, so plain ws: is left out there.
     const host = req.headers.host ?? ''
-    const connect = /^[a-z0-9.-]+(:\d{1,5})?$|^\[[0-9a-f:.]+\](:\d{1,5})?$/i.test(host) ? `connect-src 'self' ws://${host} wss://${host}` : "connect-src 'self'"
+    const sockets = viaHttps(req) ? `wss://${host}` : `ws://${host} wss://${host}`
+    const connect = /^[a-z0-9.-]+(:\d{1,5})?$|^\[[0-9a-f:.]+\](:\d{1,5})?$/i.test(host) ? `connect-src 'self' ${sockets}` : "connect-src 'self'"
     return [...CSP_BASE, connect].join('; ')
   }
 
@@ -936,7 +952,7 @@ export function createHub(opts: HubOptions): Hub {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
     res.setHeader('X-Frame-Options', 'SAMEORIGIN')
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-    if (hstsMaxAge > 0 && viaHttps(req)) res.setHeader('Strict-Transport-Security', `max-age=${hstsMaxAge}`)
+    if (hstsMaxAge > 0 && viaHttps(req)) res.setHeader('Strict-Transport-Security', `max-age=${hstsMaxAge}; includeSubDomains`)
     if (cspMode !== 'off') res.setHeader(cspMode === 'report' ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy', cspFor(req))
   }
 
@@ -1407,6 +1423,14 @@ export function createHub(opts: HubOptions): Hub {
     throw new HttpError(404, 'not found')
   }
 
+  /** Client routes as declared in src/App.tsx (first segment → allowed extra segments). */
+  const CLIENT_ROUTES: Record<string, number> = { live: 0, node: 0, sepia: 0, earn: 0, privacy: 0, terms: 0, agents: 1, docs: 1 }
+  function isClientRoute(segs: string[]): boolean {
+    if (segs.length === 0) return true
+    const first = segs[0].toLowerCase() // react-router matches case-insensitively
+    return Object.prototype.hasOwnProperty.call(CLIENT_ROUTES, first) && segs.length - 1 <= CLIENT_ROUTES[first]
+  }
+
   async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     const method = req.method ?? 'GET'
     if (!distReady() || !distDir) {
@@ -1414,7 +1438,7 @@ export function createHub(opts: HubOptions): Hub {
         const html = `<!doctype html><meta charset="utf-8"><title>LUSCA server</title>
 <body style="background:#0b0b0c;color:#ecebe6;font:15px/1.6 system-ui,sans-serif;padding:48px">
 <h1 style="color:#ff4d00;letter-spacing:.08em">LUSCA</h1>
-<p>The crawl server is running. The web client is not built here.</p>
+<p>The LUSCA server is running. The web client is not built here.</p>
 <ul><li>Dev: <code>npm run dev</code> and open <a style="color:#ff4d00" href="http://localhost:5173">localhost:5173</a></li>
 <li>Production: <code>npm run build</code>, then restart this server.</li>
 <li>API: <a style="color:#ff4d00" href="/api/hello">/api/hello</a> · <a style="color:#ff4d00" href="/api/health">/api/health</a> · socket <code>/ws</code></li></ul></body>`
@@ -1446,11 +1470,17 @@ export function createHub(opts: HubOptions): Hub {
     } catch {
       st = null
     }
+    let status = 200
     if (!st || !st.isFile()) {
-      // SPA fallback for client routes (no extension, or the browser asks for html)
+      // SPA fallback (no extension, or the browser asks for html). Known client routes get 200;
+      // anything else still gets the client shell so its NotFound page renders, but under a real
+      // 404 so search engines and scanners do not treat arbitrary URLs as pages.
+      const segs = rel.split('/').filter(Boolean)
+      if (segs.some((s) => s.startsWith('.'))) throw new HttpError(404, 'not found')
       const ext = path.extname(rel)
       const wantsHtml = (req.headers.accept ?? '').includes('text/html')
       if (ext && !wantsHtml) throw new HttpError(404, 'not found')
+      if (!isClientRoute(segs)) status = 404
       file = path.join(distDir, 'index.html')
       try {
         st = await fs.promises.stat(file)
@@ -1470,19 +1500,25 @@ export function createHub(opts: HubOptions): Hub {
       'Last-Modified': new Date(st.mtimeMs).toUTCString(),
       'X-Content-Type-Options': 'nosniff',
     }
-    if (req.headers['if-none-match'] === etag) {
+    if (status === 200 && req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers)
       res.end()
       return
     }
+    if (status !== 200) {
+      // a 404 page is not a cacheable representation of this URL
+      headers['Cache-Control'] = 'no-store'
+      delete headers.ETag
+      delete headers['Last-Modified']
+    }
     const compress = COMPRESSIBLE.test(type) && st.size > 1024 && acceptsGzip(req)
     if (compress) {
       const gz = await gzipCached(file, st)
-      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': gz.length })
+      res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': gz.length })
       res.end(method === 'HEAD' ? undefined : gz)
       return
     }
-    res.writeHead(200, { ...headers, 'Content-Length': st.size })
+    res.writeHead(status, { ...headers, 'Content-Length': st.size })
     if (method === 'HEAD') {
       res.end()
       return

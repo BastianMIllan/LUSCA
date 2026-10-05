@@ -85,6 +85,18 @@ function TreasuryCard({ o, now }: { o: PayoutsOverview | null; now: number }) {
   const [showFull, setShowFull] = useState(false)
   const cl = clusterLabel(o?.cluster)
   const stale = !!t && t.balanceSol != null && (t.stale || (t.updatedAt != null && now - t.updatedAt > BALANCE_STALE_MS))
+  // No treasury wallet on the server yet (payouts not started): one clean empty state, no dashes.
+  if (o && !t?.address) {
+    return (
+      <div className="panel tre-card tre-off">
+        <Head k="T" title="Treasury wallet" meta={cl ?? 'solana'} />
+        <div className="tre-body">
+          <p className="tre-off-h">Not funded yet</p>
+          <p className="tre-off-p">The treasury address and its live SOL balance are published here when payouts start.</p>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="panel tre-card">
       <Head k="T" title="Treasury wallet" meta={cl ?? 'solana'} />
@@ -108,7 +120,7 @@ function TreasuryCard({ o, now }: { o: PayoutsOverview | null; now: number }) {
               <AccountLink address={t.address} cluster={o?.cluster} />
             </span>
           ) : (
-            <span className="mono tre-dim">{o ? 'no treasury wallet set on the server' : DASH}</span>
+            <span className="mono tre-dim">{o ? 'Published here when payouts start' : DASH}</span>
           )}
         </div>
         {showFull && t?.address && (

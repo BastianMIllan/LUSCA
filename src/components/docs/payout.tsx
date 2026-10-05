@@ -2,9 +2,10 @@
 // The rules are read from the running server (GET /api/payouts → rules); until it
 // answers, the documented server defaults (env LUSCA_PAYOUT_*) are shown and labelled
 // as defaults. Nothing here estimates an amount.
+import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import type { PayoutMode, PayoutRules, PayoutsOverview } from '@shared/payouts'
-import { usePayouts } from '@/lib/payouts'
+import { refreshPayouts, usePayouts, usePayoutStore } from '@/lib/payouts'
 
 /** One sentence, used verbatim wherever INK is defined. */
 export const INK_LINE = 'INK — points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets.'
@@ -25,13 +26,23 @@ export interface RulesView {
   fromServer: boolean
   mode: PayoutMode | null
   overview: PayoutsOverview | null
+  /** true when /api/payouts has failed and no overview has arrived yet */
+  failed: boolean
 }
 
 export function usePayoutRules(): RulesView {
-  const { overview } = usePayouts()
+  const { overview, overviewError } = usePayouts()
+  // A tab opened in the background skips the first fetch; ask again as soon as it becomes visible.
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden && !usePayoutStore.getState().overview) refreshPayouts()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
   return overview
-    ? { rules: overview.rules, fromServer: true, mode: overview.mode, overview }
-    : { rules: DEFAULT_PAYOUT_RULES, fromServer: false, mode: null, overview: null }
+    ? { rules: overview.rules, fromServer: true, mode: overview.mode, overview, failed: false }
+    : { rules: DEFAULT_PAYOUT_RULES, fromServer: false, mode: null, overview: null, failed: !!overviewError }
 }
 
 /** "5 SOL", "0.05 SOL", "0.001 SOL" — the rule values without trailing zeros. */
@@ -52,12 +63,18 @@ export function boundaries(everyHours: number): string {
   return `${hs.slice(0, -1).join(', ')} and ${hs[hs.length - 1]} UTC`
 }
 
-/** Plain status of the payout engine on this server. */
-export function payoutStatus(mode: PayoutMode | null): string {
+/** Plain status of the payout engine on this server. `failed`: /api/payouts errored (otherwise a null mode means it is still loading). */
+export function payoutStatus(mode: PayoutMode | null, failed = false): string {
   if (mode === 'live') return 'Payouts running'
   if (mode === 'dryrun') return 'Payouts not started — periods are planned on the server, no SOL is sent yet'
   if (mode === 'off') return 'Payouts not started — the payout pool has not been funded yet'
-  return 'Payout status unavailable — the server has not answered'
+  if (failed) return 'Payout status unavailable — /api/payouts did not respond'
+  return 'Checking payout status…'
+}
+
+/** End a status line as a sentence without doubling the ellipsis. */
+export function sentence(s: string): string {
+  return s.endsWith('…') ? s : `${s}.`
 }
 
 /** The payout rules as a list. `compact` drops the source line. */

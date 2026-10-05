@@ -32,11 +32,35 @@ export function ingestPayoutOverview(overview: PayoutsOverview): void {
   usePayoutStore.setState({ overview, overviewAt: Date.now(), overviewError: null })
 }
 
+/** A non-OK HTTP answer. `retryAfterMs` is set when the server sent Retry-After (e.g. on 429). */
+class HttpError extends Error {
+  readonly status: number
+  readonly retryAfterMs: number | null
+  constructor(status: number, retryAfterMs: number | null) {
+    super(`HTTP ${status}`)
+    this.status = status
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { headers: { Accept: 'application/json' } })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  if (!res.ok) {
+    const ra = Number(res.headers.get('retry-after'))
+    throw new HttpError(res.status, Number.isFinite(ra) && ra > 0 ? ra * 1000 : null)
+  }
   return (await res.json()) as T
 }
+
+/** Rate limited: retry after the server's Retry-After (1–15 s) and keep the current data. */
+function rateLimitDelay(e: unknown): number | null {
+  if (!(e instanceof HttpError) || e.status !== 429) return null
+  return Math.min(15_000, Math.max(1_000, e.retryAfterMs ?? 3_000))
+}
+
+/** Report an error only after this many consecutive failures; the first one retries quickly. */
+const FAILS_BEFORE_ERROR = 2
+const QUICK_RETRY_MS = 3_000
 
 const hidden = () => typeof document !== 'undefined' && document.hidden
 
@@ -45,6 +69,7 @@ const hidden = () => typeof document !== 'undefined' && document.hidden
 let overviewSubs = 0
 let overviewTimer: ReturnType<typeof setTimeout> | null = null
 let overviewInflight = false
+let overviewFails = 0
 
 function scheduleOverview(delay: number): void {
   if (overviewTimer) clearTimeout(overviewTimer)
@@ -54,16 +79,38 @@ function scheduleOverview(delay: number): void {
 async function runOverview(): Promise<void> {
   overviewTimer = null
   if (overviewInflight) return
-  if (hidden()) return scheduleOverview(OVERVIEW_MS)
+  // Background tabs still make the first request, so the page is complete when it is shown;
+  // after that, hidden tabs pause and catch up on visibilitychange.
+  if (hidden() && usePayoutStore.getState().overview) return scheduleOverview(OVERVIEW_MS)
   overviewInflight = true
+  let next = OVERVIEW_MS
   try {
     ingestPayoutOverview(await getJson<PayoutsOverview>('/api/payouts'))
+    overviewFails = 0
   } catch (e) {
-    usePayoutStore.setState({ overviewError: e instanceof Error ? e.message : 'unreachable' })
+    const wait = rateLimitDelay(e)
+    if (wait != null) next = wait
+    else {
+      overviewFails++
+      if (overviewFails >= FAILS_BEFORE_ERROR) usePayoutStore.setState({ overviewError: e instanceof Error ? e.message : 'unreachable' })
+      else next = QUICK_RETRY_MS
+    }
   } finally {
     overviewInflight = false
-    scheduleOverview(OVERVIEW_MS)
+    scheduleOverview(next)
   }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return
+    const { overviewAt } = usePayoutStore.getState()
+    if (overviewSubs > 0 && (overviewAt == null || Date.now() - overviewAt > OVERVIEW_MS)) scheduleOverview(0)
+    for (const [address, n] of walletSubs) {
+      const at = usePayoutStore.getState().wallets[address]?.at
+      if (n > 0 && (at == null || Date.now() - at > WALLET_MS)) scheduleWallet(address, 0)
+    }
+  })
 }
 
 /** Fetch the overview now (e.g. right after a wallet is verified). */
@@ -95,6 +142,7 @@ export function usePayouts(): Pick<PayoutState, 'overview' | 'overviewAt' | 'ove
 const walletSubs = new Map<string, number>()
 const walletTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const walletInflight = new Set<string>()
+const walletFails = new Map<string, number>()
 
 function setWallet(address: string, patch: Partial<WalletEntry>): void {
   usePayoutStore.setState((s) => {
@@ -113,16 +161,27 @@ function scheduleWallet(address: string, delay: number): void {
 async function runWallet(address: string): Promise<void> {
   walletTimers.delete(address)
   if (walletInflight.has(address)) return
-  if (hidden()) return scheduleWallet(address, WALLET_MS)
+  if (hidden() && usePayoutStore.getState().wallets[address]?.data) return scheduleWallet(address, WALLET_MS)
   walletInflight.add(address)
+  let next = WALLET_MS
   try {
     const data = await getJson<WalletPayouts>(`/api/payouts/wallet/${encodeURIComponent(address)}`)
     setWallet(address, { data, at: Date.now(), error: null })
+    walletFails.delete(address)
   } catch (e) {
-    setWallet(address, { error: e instanceof Error ? e.message : 'unreachable' })
+    const wait = rateLimitDelay(e)
+    if (wait != null) next = wait
+    else {
+      const fails = (walletFails.get(address) ?? 0) + 1
+      walletFails.set(address, fails)
+      // A 4xx (other than 429) is a definite answer; anything else gets one quick retry first.
+      const definite = e instanceof HttpError && e.status >= 400 && e.status < 500
+      if (definite || fails >= FAILS_BEFORE_ERROR) setWallet(address, { error: e instanceof Error ? e.message : 'unreachable' })
+      else next = QUICK_RETRY_MS
+    }
   } finally {
     walletInflight.delete(address)
-    scheduleWallet(address, WALLET_MS)
+    scheduleWallet(address, next)
   }
 }
 

@@ -582,6 +582,11 @@
   .tre-form-row {
     flex-direction: column;
   }
+  /* in a column, flex-basis 0 would override the height and collapse the field */
+  .tre-form-row .tre-input {
+    flex: 0 0 auto;
+    height: 44px;
+  }
   .tre-go {
     width: 100%;
   }

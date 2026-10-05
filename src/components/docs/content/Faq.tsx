@@ -23,14 +23,14 @@ const FAQ: [string, ReactNode][] = [
   [
     'Why an octopus?',
     <>
-      Two-thirds of an octopus’s neurons are in its arms; each arm tastes and acts with little central control. That is the agent design: eight
-      sectors, independent loops, a thin coordinator. Lusca is the giant octopus of Bahamian blue-hole folklore.
+      Two-thirds of an octopus’s nerve cells are in its arms; each arm tastes and acts with little central control. That is the agent design: eight
+      arms, independent loops, a thin coordinator. Lusca is the giant octopus of Bahamian blue-hole folklore.
     </>,
   ],
   [
     'Does it respect robots.txt?',
     <>
-      Yes — fetched per origin before any page, cached {CRAWL.robotsTtlMin} minutes, re-checked on every cross-origin redirect, Crawl-delay honored,
+      Yes — fetched per origin before any page, cached {CRAWL.robotsTtlMin} minutes, re-checked on every cross-origin redirect, the robots.txt delay directive honored,
       meta robots and X-Robots-Tag honored. If robots.txt cannot be fetched (5xx, 429, timeout) the host is skipped for {CRAWL.robotsPauseMin} minutes
       rather than assumed open. Details in <Link to="/docs/ethics">04</Link>.
     </>,
@@ -118,9 +118,8 @@ const FAQ: [string, ReactNode][] = [
 const PLAIN: [string, ReactNode][] = TERM_ORDER.map((k) => [TERMS[k].term, TERMS[k].def])
 
 const TECHNICAL: [string, ReactNode][] = [
-  ['zone', 'The name the code and API use for a tier (ZONES in shared/protocol.ts). Sets job size and the INK multiplier: +15% per tier.'],
+  ['zone', 'API field name for the tier (ZONES in shared/protocol.ts). Sets job size and the INK multiplier: +15% per tier.'],
   ['INK rate', '1 INK per 100 MFLOP of checked work, +15% per tier, at least 0.01 per accepted job.'],
-  ['sucker', 'Another name for an agent, from the octopus metaphor.'],
   ['frontier', 'The queue of URLs to visit: one max-heap per host per arm, ordered by link priority, capped at 60,000.'],
   ['host prior', 'A fixed per-arm number (0.60–0.90) for seed hosts; 0.50 for admitted hosts. 25% of the taste score, 20% of link priority.'],
   ['mantle', 'The central process: hub, frontier, coordinator and ledger.'],

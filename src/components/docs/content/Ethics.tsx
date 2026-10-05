@@ -43,7 +43,7 @@ export function Ethics() {
           <tr>
             <td className="mono">2xx, text</td>
             <td className="strong">rules</td>
-            <td>Parsed with robots-parser; Allow / Disallow and Crawl-delay for LuscaBot (or <C>*</C>) apply to every URL on the origin.</td>
+            <td>Parsed with robots-parser; Allow, Disallow and the delay directive for LuscaBot (or <C>*</C>) apply to every URL on the origin.</td>
           </tr>
           <tr>
             <td className="mono">2xx, HTML page</td>
@@ -98,7 +98,7 @@ export function Ethics() {
           </tr>
           <tr>
             <td>interval between requests</td>
-            <td className="r num strong">max({CRAWL.minIntervalMs} ms, Crawl-delay)</td>
+            <td className="r num strong">max({CRAWL.minIntervalMs} ms, robots.txt delay)</td>
             <td>Measured from the end of the previous request. A robots.txt fetch counts: the agent waits one full interval before the first page.</td>
           </tr>
           <tr>

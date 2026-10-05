@@ -6,7 +6,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ConnBadge, connLed } from '@/components/ui/conn'
 import { useLive, CONN_TEXT } from '@/lib/store'
 import { useConn } from '@/lib/hooks'
-import { useWallet, shortAddr } from '@/lib/wallet'
+import { useWallet, shortAddr, NO_WALLET_MSG } from '@/lib/wallet'
 import { useSonar } from '@/lib/sonar'
 import { fmtCompact, fmtClock, fmtGflops, fmtInt } from '@/lib/format'
 import './shell.css'
@@ -28,13 +28,39 @@ export const LEGAL = [
 
 const VERIFY_HINT = 'Sign one plain-text message to receive SOL payouts. It is not a transaction and costs nothing.'
 
+/** Phones never inject a wallet into the system browser; the wallet app's own browser does. */
+const isMobileUA = () => typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+const MOBILE_NO_WALLET = 'No Solana wallet in this browser. Open LUSCA in the Phantom app to verify a wallet. Earning INK on this device needs no wallet.'
+
+/** Install / open-in-wallet links shown with the no-wallet error. */
+function NoWalletLinks({ className }: { className?: string }) {
+  const mobile = isMobileUA()
+  const openIn =
+    typeof location !== 'undefined'
+      ? `https://phantom.app/ul/browse/${encodeURIComponent(location.href)}?ref=${encodeURIComponent(location.origin)}`
+      : null
+  return (
+    <span className={className}>
+      {mobile && openIn && (
+        <a href={openIn} rel="noopener noreferrer">
+          Open in Phantom →
+        </a>
+      )}
+      <a href="https://phantom.com/download" target="_blank" rel="noopener noreferrer">
+        Get Phantom →
+      </a>
+    </span>
+  )
+}
+
 /**
  * Top-bar wallet control: Connect wallet → Verify → Verified (short address), with disconnect.
  * Verification is one signed plain-text message and is only needed to receive SOL payouts.
  */
 function BarWallet() {
-  const { status, address, connecting, error, connect, verify, disconnect, clearError } = useWallet()
+  const { status, address, connecting, error, available, connect, verify, disconnect, clearError } = useWallet()
   const short = shortAddr(address)
+  const noWallet = !available && error === NO_WALLET_MSG
   return (
     <div className="bar-wallet">
       {status === 'none' && (
@@ -64,7 +90,10 @@ function BarWallet() {
       )}
       {error && (
         <div className="wallet-err" role="alert">
-          <span>{error}</span>
+          <span>
+            {noWallet && isMobileUA() ? MOBILE_NO_WALLET : error}
+            {noWallet && <NoWalletLinks className="wallet-err-links" />}
+          </span>
           <button className="wallet-err-x" onClick={clearError} aria-label="Dismiss">
             ×
           </button>
@@ -76,8 +105,10 @@ function BarWallet() {
 
 /** Menu-drawer wallet items (mobile), same states as the top-bar control. */
 function NavWallet() {
-  const { status, address, connecting, error, connect, verify, disconnect, clearError } = useWallet()
+  const { status, address, connecting, error, available, connect, verify, disconnect, clearError } = useWallet()
   const short = shortAddr(address)
+  const noWallet = !available && error === NO_WALLET_MSG
+  const errText = noWallet && isMobileUA() ? MOBILE_NO_WALLET : error
   return (
     <>
       {status === 'none' && (
@@ -111,11 +142,12 @@ function NavWallet() {
         </button>
       )}
       {error && (
-        <button className="nav-item nav-err" onClick={clearError} role="alert" aria-label={`${error} Dismiss.`}>
+        <button className="nav-item nav-err" onClick={clearError} role="alert" aria-label={`${errText} Dismiss.`}>
           <span className="nav-n">!</span>
-          {error}
+          {errText}
         </button>
       )}
+      {noWallet && <NoWalletLinks className="nav-err-links" />}
     </>
   )
 }
@@ -168,7 +200,7 @@ function TopBar() {
         <Link to="/node" className="btn primary bar-cta">
           START EARNING
         </Link>
-        <button className="burger" aria-label="Menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <button className="burger" aria-label={open ? 'Close menu' : 'Menu'} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           <span />
           <span />
         </button>

@@ -22,7 +22,7 @@
 //      LUSCA_MAX_CLIENTS (1000) · LUSCA_MAX_CLIENTS_PER_IP (16) · LUSCA_TOTAL_BUFFER_MB (128)
 //      LUSCA_HARD_BUFFER_MB (8) · LUSCA_WS_MAX_KBPS (24 KB/s broadcast stream per client, 0 = off)
 //      LUSCA_API_READS_PER_MIN (120; /api/ledger, /api/neurons, traces per address)
-//      LUSCA_CSP (on | report | off) · LUSCA_HSTS_MAX_AGE (15552000 s; 0 = off)
+//      LUSCA_CSP (on | report | off) · LUSCA_HSTS_MAX_AGE (31536000 s; 0 = off)
 //      LUSCA_HEALTH_LAG_MS (500) · LUSCA_HEALTH_CKPT_MIN (10) · LUSCA_HEALTH_DISK_PCT (10)
 //      LUSCA_REQUIRE_DISK=1 (refuse to boot unless LUSCA_DATA is on its own mount)
 //      LUSCA_SHUTDOWN_TIMEOUT_S (25; force exit after this, above the crawler's 15 s drain)
@@ -43,6 +43,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createIngest } from './ingest/pipeline.ts'
+import { BOT_CONTACT } from './ingest/util.ts'
 import { createTrainer } from './trainer/trainer.ts'
 import { createCoordinator } from './neurons/coordinator.ts'
 import { createAuth, type Auth } from './auth/auth.ts'
@@ -95,7 +96,7 @@ const CSP_MODE = ((): 'on' | 'report' | 'off' => {
   log.warn('env', `LUSCA_CSP=${v} is not on / report / off; using on`)
   return 'on'
 })()
-const HSTS_MAX_AGE = intEnv('LUSCA_HSTS_MAX_AGE', 15_552_000, 0, 63_072_000)
+const HSTS_MAX_AGE = intEnv('LUSCA_HSTS_MAX_AGE', 31_536_000, 0, 63_072_000)
 const HEALTH_LAG_MS = intEnv('LUSCA_HEALTH_LAG_MS', DEFAULT_HUB_LIMITS.lagP99Ms, 10, 600_000)
 const HEALTH_CKPT_MIN = floatEnv('LUSCA_HEALTH_CKPT_MIN', 10, 1, 10_080)
 const HEALTH_DISK_PCT = floatEnv('LUSCA_HEALTH_DISK_PCT', 10, 0, 100)
@@ -235,6 +236,11 @@ function checkDataDisk(): void {
     process.exit(1)
   }
   log.info('boot', `data dir is on its own mount (device ${dataDev}; app on ${appDev})`)
+}
+
+// Fetch agents identify an operator contact to site owners (UA, From:, /privacy, /terms).
+if (!DEV && !BOT_CONTACT) {
+  log.warn('boot', 'LUSCA_BOT_CONTACT is not set: LuscaBot sends no From: header and /privacy, /terms list no takedown contact. Set it to a monitored e-mail address.')
 }
 
 // ─── health checks (merged into /api/health) ─────────────────────────────────

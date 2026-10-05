@@ -6,7 +6,7 @@ import { SECTORS } from '@shared/sectors'
 import { Creature } from '@/components/creature/Creature'
 import { Count, Spark } from '@/components/obs/parts'
 import { Logo } from '@/components/shell/Logo'
-import { INK_LINE, payoutStatus, solAmt, usePayoutRules } from '@/components/docs/payout'
+import { INK_LINE, payoutStatus, sentence, solAmt, usePayoutRules } from '@/components/docs/payout'
 import { HP } from '@/components/sepia/model'
 import { connLed } from '@/components/ui/conn'
 import { bus } from '@/lib/bus'
@@ -359,29 +359,29 @@ function Tiers() {
 function WhyMore() {
   const { rules, fromServer } = usePayoutRules()
   const VERSUS: [string, string, string][] = [
-    ['who does the work', 'the team’s servers. you burn about 2 SOL of tokens for a share of fees, then wait.', 'you do, with a browser tab or a GPU. the server spot-checks every job.'],
+    ['who does the work', 'The team’s servers. You burn about 2 SOL of tokens for a share of fees, then wait.', 'You do, with a browser tab or a GPU. The server spot-checks every job.'],
     [
       'how rewards are split',
-      'equal shares for every uncapped slot that reads 25 new pages in a 12-hour round. the team’s scheduler clears that bar, not the owner.',
-      'by INK earned from verified work in the payout period, so extra wallets earn nothing extra.',
+      'Equal shares for every uncapped slot that reads 25 new pages in a 12-hour round. The team’s scheduler clears that bar, not the owner.',
+      'By INK earned from verified work in the payout period, so extra wallets earn nothing extra.',
     ],
     [
       'earning limit',
-      'earning stops at 2× the SOL burned; the slot keeps working unpaid. the cap was added retroactively on day one.',
-      `at most ${fromServer ? solAmt(rules.maxWalletSol) : DASH} per wallet per period; the excess carries to the next period.`,
+      'Earning stops at 2× the SOL burned; the slot keeps working unpaid.',
+      `At most ${solAmt(rules.maxWalletSol)}${fromServer ? '' : ' (server default)'} per wallet per period; the excess carries to the next period.`,
     ],
-    ['how many can join', '100 slots for sale. sales paused, reopened and paused again on day one.', 'anyone, while there is unchecked work.'],
+    ['how many can join', '100 slots for sale.', 'Anyone, while there is unchecked work.'],
     [
       'where the money comes from',
-      '40% of trading fees, nothing else. hourly volume fell about 95% during day one.',
-      'creator fees from the owner’s token, routed to the treasury wallet. each period pays out a share of the treasury balance; no amount is guaranteed.',
+      '40% of trading fees, nothing else.',
+      'Creator fees from the owner’s token, routed to the treasury wallet. Each period pays out a share of the treasury balance; no amount is guaranteed.',
     ],
     [
       'what you can see',
-      'a live page camera with each slot’s reasoning, an open api and on-chain payouts.',
-      'every decision each agent makes, live; the treasury balance and every payout transaction on Solscan.',
+      'A live page camera with each slot’s reasoning, an open API and on-chain payouts.',
+      'Every decision each agent makes, live; the treasury balance and every payout transaction on Solscan.',
     ],
-    ['your gpu', 'not used.', 'one click in the browser. five tiers, EPI to HADAL.'],
+    ['your gpu', 'Not used.', 'One click in the browser. Five tiers, EPI to HADAL.'],
   ]
   return (
     <section className="sec versus" id="why">
@@ -415,7 +415,7 @@ function WhyMore() {
         ))}
       </div>
       <p className="vs-foot mono">
-        buy-a-slot figures: public api and on-chain data, 4 oct 2026, 21:00–23:15 utc. rules in these projects change often.
+        Buy-a-slot figures: public API and on-chain data, 4 Oct 2026, 21:00–23:15 UTC. Their rules change often.
       </p>
       <div className="anatomy-cta">
         <Link to="/earn" className="btn">
@@ -607,23 +607,23 @@ function WhyOctopus() {
   return (
     <section className="paper" id="octopus">
       <div className="paper-inner">
-        <div className="paper-i mono">[ 07 ] · why an octopus · ~500,000,000 neurons</div>
-        <div className="paper-big display">⅔</div>
+        <div className="paper-i mono">[ 07 ] · design · independent agents, one server</div>
+        <div className="paper-big display">{SECTORS.length}</div>
         <div className="paper-copy">
-          <h2 className="display">of an octopus's neurons are in its arms.</h2>
+          <h2 className="display">arms. Each agent decides on its own.</h2>
           <p>
-            Each arm senses and acts largely on its own; the brain sets direction. LUSCA is built the same way. Each agent picks its next link and
-            scores every page by itself. The central server only coordinates, keeps the corpus and trains the model. Spawned agents add capacity, and
-            connected GPUs check more of the work.
+            An octopus arm senses and acts largely on its own while the brain sets direction. LUSCA is built the same way: each agent picks its next
+            link and scores every page by itself. The LUSCA server only coordinates, keeps the corpus and trains the model. Added agents add capacity,
+            and connected GPUs check more of the work.
           </p>
           <div className="paper-facts">
             <div>
-              <span className="mono">{SECTORS.length}</span>
-              <span>arms, one per area of the crypto web</span>
+              <span className="mono">{total === null ? DASH : fmtInt(total)}</span>
+              <span>agents in total; anyone can add more</span>
             </div>
             <div>
-              <span className="mono">{total === null ? DASH : fmtInt(total)}</span>
-              <span>agents running now; anyone can add more</span>
+              <span className="mono">1</span>
+              <span>server that coordinates and keeps the INK ledger</span>
             </div>
             <div>
               <span className="mono">1</span>
@@ -639,8 +639,8 @@ function WhyOctopus() {
 /* ─── 08 questions ───────────────────────────────────────── */
 
 function PayoutLine() {
-  const { mode } = usePayoutRules()
-  return <>{payoutStatus(mode)}.</>
+  const { mode, failed } = usePayoutRules()
+  return <>{sentence(payoutStatus(mode, failed))}</>
 }
 
 const FAQ: [string, ReactNode][] = [
@@ -697,7 +697,8 @@ function Questions() {
 /* ─── footer ─────────────────────────────────────────────── */
 
 function Footer() {
-  const { rules, mode } = usePayoutRules()
+  const { rules, mode, failed } = usePayoutRules()
+  const status = mode === 'live' ? `Payouts every ${rules.everyHours} h (UTC)` : mode || failed ? payoutStatus(mode, failed) : null
   return (
     <footer className="foot">
       <div className="foot-links">
@@ -720,7 +721,7 @@ function Footer() {
           <Link to="/docs/neurons">how jobs are verified</Link>
         </div>
         <div className="foot-note mono">
-          {INK_LINE} {mode === 'live' ? `Payouts every ${rules.everyHours} h (UTC)` : payoutStatus(mode)}; no amount is guaranteed. LUSCA never asks for a transaction, a private key or a seed phrase.
+          {INK_LINE} {status ? `${status}; no amount is guaranteed.` : 'No amount is guaranteed.'} LUSCA never asks for a transaction, a private key or a seed phrase.
           The agents honor robots.txt and identify themselves as LuscaBot.
         </div>
       </div>

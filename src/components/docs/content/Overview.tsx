@@ -6,10 +6,10 @@ import { C, Callout, H3, Table } from '../ui'
 
 const MAP: [string, string, string, string][] = [
   ['8 arms', 'sectors', 'Eight slices of the crypto web, each with its own seed pages, host rules and relevance prior.', 'shared/sectors.ts'],
-  ['suckers', 'agents', 'Autonomous fetch loops assigned to an arm. Every page an agent fetches is relevance-scored before it enters the corpus.', 'server/ingest/pipeline.ts'],
+  ['agents', 'fetch loops', 'Autonomous fetch loops assigned to an arm. Every page an agent fetches is relevance-scored before it enters the corpus.', 'server/ingest/pipeline.ts'],
   ['mantle', 'coordinator + hub', 'The central process: frontier, politeness tables, neuron jobs, the INK ledger and the socket that fans events out.', 'server/index.ts · server/http.ts · server/neurons/'],
   ['ink · sepia', 'SEPIA', 'The language model trained on what the arms bring back. Sepia is cephalopod ink.', 'server/trainer/'],
-  ['neurons', 'GPUs', 'Browser tabs (WebGPU) or desktop processes that do verifiable work for the data pipeline and receive INK.', 'src/lib/gpu/ · server/neurons/'],
+  ['neurons', 'GPUs', 'Browser tabs (WebGPU) or command-line clients that do verifiable work for the data pipeline and receive INK.', 'src/lib/gpu/ · server/neurons/'],
   ['depth', 'tiers (zones)', 'GPU classes from a 10-second matmul benchmark, named after ocean layers: EPI · MESO · BATHY · ABYSSO · HADAL.', 'ZONES in shared/protocol.ts'],
 ]
 

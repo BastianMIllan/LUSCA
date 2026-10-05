@@ -193,7 +193,7 @@ export function ArchDiagram() {
             h={130}
             i="N"
             title="neurons"
-            lines={['browser · WebGPU', 'desktop · CPU', 'benchmark → zone', 'one job at a time', 'over the /ws socket']}
+            lines={['browser · WebGPU', 'command line · CPU', 'benchmark → zone', 'one job at a time', 'over the /ws socket']}
           />
           <Box
             x={250}

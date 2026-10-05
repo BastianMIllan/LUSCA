@@ -322,6 +322,8 @@ function readKeypair(file: string): { seed: Uint8Array; address: string } {
 }
 
 const SIGN_IN_TIMEOUT_MS = 15_000
+const SIGN_IN_TRIES = 3
+const SIGN_IN_RETRY_MS = 5_000
 
 async function postJson<T>(url: URL, body: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -370,12 +372,13 @@ async function signIn(server: string, kp: { seed: Uint8Array; address: string })
     lines[6] === `Nonce: ${n.nonce}` &&
     /^Issued At: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(lines[7])
   if (!expected) {
-    const named = /^(.*) wants you to sign in/.exec(lines[0] ?? '')?.[1]
-    throw new Error(
-      named && named !== host
-        ? `the server asked to sign a message for "${named}", not ${host} — connect with --server set to that host`
-        : 'the server sent an unexpected sign-in message; nothing was signed',
-    )
+    const named = /^(.*) wants you to sign in/.exec(lines[0] ?? '')?.[1]?.toLowerCase()
+    if (named && named !== host && /^[a-z0-9.-]+(:\d{1,5})?$/.test(named)) {
+      const suggested = new URL(server)
+      suggested.host = named
+      throw new Error(`this server signs in as ${named}, not ${host}; nothing was signed — run again with --server ${suggested.toString()}`)
+    }
+    throw new Error('the server sent an unexpected sign-in message; nothing was signed')
   }
   const key = privateKeyFromSeed(kp.seed)
   const sig = signEd25519(new TextEncoder().encode(n.message), key)
@@ -457,21 +460,48 @@ async function main() {
     }
     wallet = kp.address
     process.stdout.write(`  ${dim('wallet ')} ${kp.address} ${dim('· signing in (plain-text message, no transaction)…')}\n`)
+    // A wallet was asked for: never fall back to earning on the device account, where INK is not
+    // paid out. Network errors and timeouts are retried; anything else stops here.
+    let failure: string | null = null
     try {
-      const s = await signIn(args.server, kp)
-      if (s.wallet !== kp.address || typeof s.token !== 'string') throw new Error('the server returned a token for another wallet')
-      authToken = s.token
-      process.stdout.write(`  ${dim('wallet ')} ${bone('verified')} ${dim(`· sign-in valid until ${new Date(s.expiresAt).toISOString().slice(0, 10)}`)}\n`)
-    } catch (e) {
-      const err = e as Error
-      const why = err.name === 'TimeoutError' ? 'timed out' : err.message
-      process.stdout.write(`  ${hot('▲')} wallet sign-in failed: ${why}\n  ${dim('         INK stays on this device until a wallet is verified')}\n`)
+      for (let tryNo = 1; ; tryNo++) {
+        try {
+          const s = await signIn(args.server, kp)
+          if (s.wallet !== kp.address || typeof s.token !== 'string') throw new Error('the server returned a token for another wallet')
+          authToken = s.token
+          process.stdout.write(`  ${dim('wallet ')} ${bone('verified')} ${dim(`· sign-in valid until ${new Date(s.expiresAt).toISOString().slice(0, 10)}`)}\n`)
+          break
+        } catch (e) {
+          const err = e as Error
+          const transient = err.name === 'TimeoutError' || err.name === 'TypeError' // fetch: network failure
+          const why = err.name === 'TimeoutError' ? 'timed out' : transient ? `network error (${(err.cause as Error | undefined)?.message ?? err.message})` : err.message
+          if (!transient || tryNo >= SIGN_IN_TRIES) {
+            failure = why
+            break
+          }
+          process.stdout.write(`  ${hot('▲')} wallet sign-in: ${why} ${dim(`— retrying (${tryNo + 1}/${SIGN_IN_TRIES})`)}\n`)
+          await new Promise((r) => setTimeout(r, SIGN_IN_RETRY_MS))
+        }
+      }
     } finally {
       kp.seed.fill(0)
     }
+    if (failure !== null) {
+      process.stderr.write(
+        `  ${red('■')} wallet sign-in failed: ${failure}\n` +
+          `  ${dim('         not starting: --keypair was given but no wallet is verified. Fix the sign-in and run again,')}\n` +
+          `  ${dim('         or run without --keypair to earn INK on this device account.')}\n`,
+      )
+      // Let the event loop drain instead of process.exit(): exiting while fetch's socket is still
+      // closing trips a libuv assertion on Windows (exit status 127 instead of 2).
+      process.exitCode = 2
+      return
+    }
   }
+  // The device id works like a credential for the device ledger account: show only its ends.
+  const devShown = dev.length > 14 ? `${dev.slice(0, 8)}…${dev.slice(-4)}` : '…'
   process.stdout.write(
-    `  ${dim('ink to ')} ${authToken ? `${wallet ? shortAddr(wallet) : 'signed-in wallet'} ${dim('(pending server check)')}` : `this device ${dim(`(${dev})`)}`}\n`,
+    `  ${dim('ink to ')} ${authToken ? `${wallet ? shortAddr(wallet) : 'signed-in wallet'} ${dim('(pending server check)')}` : `this device ${dim(`(${devShown})`)}`}\n`,
   )
   process.stdout.write(`  ${dim('─'.repeat(44))}\n\n`)
 
@@ -689,11 +719,20 @@ async function main() {
             warmupLogged = false
             if (first) good(`registered neuron ${bone(shortId(n.id))} · ${hot(n.zone)} · ${fmtG(n.gflops)} GFLOPS · ${n.kind}${n.wallet ? ` · ${shortAddr(n.wallet)}` : ''}`)
             const auth = msg.auth ?? 'none'
+            if (authToken && auth !== 'verified') {
+              // A wallet was asked for: do not keep earning on the device account instead.
+              bad(
+                auth === 'invalid'
+                  ? 'sign-in token rejected (expired or issued by another server)'
+                  : 'the server did not confirm the wallet sign-in',
+              )
+              void shutdown(`stopping — run again with --keypair, or with a new --auth token from the Node page`, 2)
+              return
+            }
             if (auth !== lastAuth) {
               lastAuth = auth
               if (auth === 'verified') good(`INK linked to verified wallet ${bone(n.wallet ? shortAddr(n.wallet) : wallet ? shortAddr(wallet) : '')} · eligible for SOL payouts`)
-              else if (auth === 'invalid') warn('sign-in token rejected (expired or issued by another server) — INK stays on this device; run with --keypair to sign in again')
-              else info(dim('INK stays on this device — verify a wallet with --keypair to receive SOL payouts'))
+              else info(dim('INK stays on this device account — sign in with --keypair or --auth to receive SOL payouts'))
             }
             requestJob(0)
             return
@@ -742,7 +781,7 @@ async function main() {
     })
   }
 
-  const shutdown = async (why: string) => {
+  const shutdown = async (why: string, code = 0) => {
     if (stopping) return
     stopping = true
     clearTimers()
@@ -763,7 +802,7 @@ async function main() {
       sock.terminate()
     }
     process.stdout.write(`\n  ${dim('session')} ${summary()}\n\n`)
-    process.exit(0)
+    process.exit(code)
   }
 
   process.on('SIGINT', () => void shutdown('Ctrl-C — leaving the pool'))

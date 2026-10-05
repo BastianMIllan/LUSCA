@@ -51,7 +51,7 @@ export function ZonesTable() {
           </tbody>
         </table>
       </div>
-      <p className="zt-foot mono">each tier down: 4× bigger jobs and +15% INK per verified job</p>
+      <p className="zt-foot mono">each tier down: 4× bigger jobs and +0.15 on the INK multiplier</p>
     </section>
   )
 }

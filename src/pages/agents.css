@@ -2453,3 +2453,9 @@ a.tl-u:hover {
   --pk-g: var(--gutter);
   border-bottom: 0;
 }
+
+/* hero stat sub-labels may wrap instead of clipping */
+.ag-stats .stat-sub {
+  white-space: normal;
+  overflow: visible;
+}

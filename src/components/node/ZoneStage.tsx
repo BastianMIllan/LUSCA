@@ -204,7 +204,7 @@ export function ZoneStage({ state }: { state: StageState }) {
             </dl>
             <p className="zc-note">
               Your tier comes from the benchmark score only. Browsers can’t read GPU memory, so the memory column is a guide. Each tier down gets 4× bigger
-              jobs and +15% INK.
+              jobs and +0.15 on the INK multiplier.
             </p>
             {bench && (
               <div className="nd-actions">

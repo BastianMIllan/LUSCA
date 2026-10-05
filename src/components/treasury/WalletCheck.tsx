@@ -8,6 +8,7 @@ import type { PayoutCluster, WalletPayouts } from '@shared/payouts'
 import { useNow } from '@/lib/hooks'
 import { fmtSol, useWalletPayouts } from '@/lib/payouts'
 import { CONN_TEXT } from '@/lib/store'
+import { useWallet } from '@/lib/wallet'
 import { AccountLink, Ago, Head, Key, TxLink } from './bits'
 import { DASH, fmtInk, fmtPct, fmtUtc, walletRowStatus } from './format'
 
@@ -25,6 +26,8 @@ function Result({ address, cluster }: { address: string; cluster?: PayoutCluster
   const fresh = entry.data != null && entry.at != null && now - entry.at < FRESH_MS
   const d: WalletPayouts | null = entry.error ? (fresh ? entry.data : null) : entry.data
   const status = d ? null : entry.error ? errorText(entry.error) : 'Reading this wallet from the LUSCA server…'
+  // Signed the sign-in message in this browser (the server marks it verified once work is linked).
+  const signedHere = useWallet((s) => s.status === 'verified' && s.session?.wallet === address)
 
   return (
     <div className="tre-wr" aria-live="polite" aria-busy={!d && !entry.error}>
@@ -34,7 +37,7 @@ function Result({ address, cluster }: { address: string; cluster?: PayoutCluster
           <AccountLink address={address} cluster={cluster} />
         </span>
         {d ? (
-          <span className={`tag ${d.verified ? 'hot' : ''}`}>{d.verified ? 'verified' : 'not verified'}</span>
+          <span className={`tag ${d.verified || signedHere ? 'hot' : ''}`}>{d.verified ? 'verified' : signedHere ? 'signed in' : 'no linked work'}</span>
         ) : (
           <span className="tag">{DASH}</span>
         )}
@@ -45,11 +48,16 @@ function Result({ address, cluster }: { address: string; cluster?: PayoutCluster
       {d && (
         <p className="tre-wr-note">
           {d.verified ? (
-            'This wallet signed the LUSCA sign-in message and receives its share of each payout.'
+            'This wallet is verified and has verified GPU work linked to it. It receives its share of each payout.'
+          ) : signedHere ? (
+            <>
+              This wallet is verified in this browser. No verified GPU work is linked to it yet: it gets a share of payouts once a device earns INK while it
+              is verified. <Link to="/node">Start earning →</Link>
+            </>
           ) : (
             <>
-              This wallet has not signed the LUSCA sign-in message, so it receives no payouts. To verify a wallet you own, connect it on{' '}
-              <Link to="/node">Start earning</Link> and sign one plain-text message — not a transaction; it costs nothing.
+              No verified GPU work is linked to this wallet yet, so it has no share in payouts. To link one you own, verify it on{' '}
+              <Link to="/node">Start earning</Link> (one plain-text message, not a transaction, costs nothing), then run a device while it is verified.
             </>
           )}
         </p>

@@ -35,7 +35,7 @@ export default function Sepia() {
 
   const mode =
     conn === 'live'
-      ? { tag: 'LIVE', text: model.step > 0 ? 'training right now on the coordinator' : 'online · waiting for corpus', led: 'on pulse' }
+      ? { tag: 'LIVE', text: model.step > 0 ? 'training now on the LUSCA server' : 'online · waiting for corpus', led: 'on pulse' }
       : conn === 'unreachable'
         ? { tag: 'OFFLINE', text: 'Can’t reach the LUSCA server — reconnecting…', led: '' }
         : { tag: 'CONNECTING', text: 'reaching the coordinator', led: 'white pulse' }
@@ -58,7 +58,7 @@ export default function Sepia() {
             <h1 className="display sp-title">
               SEPIA<span className="sp-dash">-</span>0
             </h1>
-            <p className="sp-lede">SEPIA is a small AI model that learns from every page the agents keep. Watch it train and try it.</p>
+            <p className="sp-lede">SEPIA is a small character-level language model trained on every page the agents keep. Watch it train and try it.</p>
             <OnThisPage
               className="sp-otp"
               links={[

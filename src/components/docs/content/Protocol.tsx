@@ -25,7 +25,7 @@ const SERVER: Row[] = [
 const CLIENT: [string, string, string][] = [
   ['neuron.register', 'label · zone · gflops · kind · wallet · adapter · auth', 'join the pool (or update identity); auth = session token, the only way INK reaches a wallet'],
   ['job.request', '—', 'ask for one job; queued until a job is available'],
-  ['job.result', 'result: SimResult { id, best[], sim[], ms }', 'answer the outstanding job'],
+  ['job.result', 'result: { id, best[], sim[] (cosine similarity), ms }', 'answer the outstanding job'],
   ['neuron.leave', '—', 'leave the pool; the socket stays open as a viewer'],
   ['ping', '—', 'accepted and ignored (keep-alive)'],
 ]

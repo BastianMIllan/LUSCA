@@ -18,7 +18,7 @@ import './earn.css'
 const SPLIT = [
   { k: 'contributors', pct: 55, d: 'paid each payout period, split by INK' },
   { k: 'compute', pct: 20, d: 'trains SEPIA-1+, pays the coordinator' },
-  { k: 'buyback & burn', pct: 15, d: 'market buys, burned on-chain' },
+  { k: 'buyback & burn', pct: 15, d: 'market buys of the owner’s token, burned on-chain' },
   { k: 'ops', pct: 10, d: 'infra, audits, legal' },
 ]
 
@@ -308,7 +308,7 @@ export default function Earn() {
           <h2 id="ep-how-h" className="display">
             How you earn
           </h2>
-          <p>One way to earn is live today: run a GPU. Two more are planned. INK is credited only for work the network has checked.</p>
+          <p>One way to earn is live today: run a GPU. Two more are planned. INK is credited only for work the LUSCA server has verified.</p>
         </div>
         <div className="rules">
           <div className="rule rule-live">
@@ -316,10 +316,10 @@ export default function Earn() {
               <b>Run a GPU</b>
               <span className="mono">neuron</span>
             </span>
-            <span className="rule-f mono">INK = GFLOP checked × 10 × (1 + 0.15 × tier)</span>
+            <span className="rule-f mono">INK = verified GFLOP × 10 × (1 + 0.15 × tier)</span>
             <span className="rule-d">
               Your GPU checks fetched pages for near-duplicates. The server re-does a few random rows of every answer: a match earns INK, a mismatch earns
-              zero, and three mismatches drop the GPU. Tier runs from 0 (EPI) to 4 (HADAL).
+              zero, and 3 consecutive failed jobs disconnect the GPU for a cooldown. Tier runs from 0 (EPI) to 4 (HADAL).
             </span>
             <span className="rule-s">
               <span className="tag rule-live-tag">live now</span>
@@ -349,7 +349,7 @@ export default function Earn() {
             </span>
             <span className="rule-f mono">INK = confirmed flags × severity</span>
             <span className="rule-d">
-              Flag junk sources, licence problems or wrong taste scores. Flags confirmed by independent reviewers will earn INK; wrong flags will cost
+              Flag junk sources, license problems or wrong taste scores. Flags confirmed by independent reviewers will earn INK; wrong flags will cost
               reputation.
             </span>
             <span className="rule-s">
@@ -364,7 +364,7 @@ export default function Earn() {
             <li>
               <span className="num hot">1</span>
               <p>
-                <b>Do checked work.</b> Every job that passes the check adds INK. Earning needs no wallet, no slot purchase and no sign-up; you stop earning
+                <b>Do verified work.</b> Every job that passes the spot-check adds INK. Earning needs no wallet, no slot purchase and no sign-up; you stop earning
                 when you stop contributing.
               </p>
             </li>
@@ -442,8 +442,8 @@ export default function Earn() {
           </h2>
           <p>
             {live
-              ? `Live from the coordinator. ${fmtInt(stats.jobsVerified)} jobs checked · ${fmtCompact(stats.inkIssued)} INK earned so far.`
-              : `${CONN_TEXT[conn]} — jobs checked · — INK earned so far.`}
+              ? `Live from the coordinator. ${fmtInt(stats.jobsVerified)} jobs verified · ${fmtCompact(stats.inkIssued)} INK issued so far.`
+              : `${CONN_TEXT[conn]} — jobs verified · — INK issued so far.`}
           </p>
         </div>
         <div className="board">
@@ -460,7 +460,7 @@ export default function Earn() {
                 <span>neuron</span>
                 <span>tier</span>
                 <span>gflops</span>
-                <span>checked</span>
+                <span>verified</span>
                 <span>ink</span>
               </div>
               {live &&
@@ -476,9 +476,9 @@ export default function Earn() {
                 ))}
               {live && !neurons.length && (
                 <div className="lb-empty">
-                  <span className="label">no GPUs connected yet</span>
+                  <span className="label">{stats.jobsVerified > 0 ? 'no GPU connected right now' : 'no GPUs connected yet'}</span>
                   <Link to="/node" className="btn primary">
-                    be the first <span aria-hidden="true">→</span>
+                    {stats.jobsVerified > 0 ? 'connect yours' : 'be the first'} <span aria-hidden="true">→</span>
                   </Link>
                 </div>
               )}
@@ -506,7 +506,13 @@ export default function Earn() {
                   </li>
                 ))}
               {(!live || !ink.length) && (
-                <li className="label if-empty">{live ? 'waiting for the first checked job…' : CONN_TEXT[conn]}</li>
+                <li className={`label if-empty${live && stats.jobsVerified > 0 ? ' if-idle' : ''}`}>
+                  {!live
+                    ? CONN_TEXT[conn]
+                    : stats.jobsVerified > 0
+                      ? `No GPU connected right now · ${fmtInt(stats.jobsVerified)} jobs verified so far`
+                      : 'Waiting for the first verified job…'}
+                </li>
               )}
             </ol>
           </div>
@@ -520,7 +526,7 @@ export default function Earn() {
 
       <section className="ep-fine" aria-label="Fine print">
         <div className="mono">
-          <b>fine print.</b> INK — points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets. INK is
+          <b>Fine print.</b> INK — points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets. INK is
           not a token. Payout amounts depend on the treasury balance and on the INK earned by all verified wallets in the period; no amount is promised or
           guaranteed. The pool is funded by creator fees from the owner’s token, routed to the treasury wallet; LUSCA does not launch tokens. The treasury
           split and the additional revenue sources shown above are a proposal and are not live. Nothing here is financial advice.

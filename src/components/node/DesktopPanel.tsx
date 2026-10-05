@@ -173,7 +173,7 @@ export function DesktopPanel() {
           <dl className="nd-kv dk-flags">
             <div>
               <dt>--server</dt>
-              <dd>LUSCA server address · default ws://localhost:8787/ws</dd>
+              <dd>LUSCA server address · {server} (already in the command above)</dd>
             </div>
             <div>
               <dt>--label</dt>

@@ -21,7 +21,7 @@ export function Roadmap() {
       rows: [
         ['params', model.params ? fmtInt(model.params) : '—'],
         ['data', 'every page the agents keep'],
-        ['compute', 'CPU · one worker on the coordinator'],
+        ['compute', 'CPU · one worker on the LUSCA server'],
         ['state', model.step ? `step ${fmtInt(model.step)} · loss ${fmtLoss(model.loss, 2)}` : 'waiting for corpus'],
       ],
       body: 'Validates the full pipeline end to end: fetch → clean → train → sample, continuously and in public. Output quality is low by design at this size; the loss curve shows progress.',

@@ -119,7 +119,7 @@ export const LEXICON = [
   'gas', 'fee', 'fees', 'wallet', 'address', 'hash', 'proof', 'proofs', 'zk', 'oracle', 'oracles', 'mev',
   'sequencer', 'blob', 'blobs', 'calldata', 'slashing', 'epoch', 'slot', 'node', 'nodes', 'miner', 'miners',
   'mining', 'defi', 'swap', 'yield', 'lending', 'collateral', 'price', 'market', 'markets', 'exploit', 'exploited',
-  'attack', 'audit', 'security', 'upgrade', 'fork', 'mainnet', 'testnet', 'solana', 'uniswap', 'aave', 'arbitrum',
+  'attack', 'audit', 'security', 'upgrade', 'fork', 'mainnet', 'solana', 'uniswap', 'aave', 'arbitrum',
   'optimism', 'lido', 'treasury', 'deposit', 'withdrawal', 'signature', 'key', 'keys', 'merkle', 'state', 'execution',
   'finality', 'stablecoin', 'issuance', 'reward', 'rewards', 'forum', 'temp', 'check', 'snapshot', 'onchain',
 ]

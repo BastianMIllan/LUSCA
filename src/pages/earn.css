@@ -554,6 +554,10 @@
   display: block !important;
   padding: 16px 14px !important;
 }
+/* an empty feed is a status, not an INK entry: label color, not hot */
+.inkfeed li.if-empty {
+  color: var(--fg-2);
+}
 
 .ep-fine {
   padding: 32px var(--pad) 48px;

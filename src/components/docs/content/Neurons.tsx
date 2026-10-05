@@ -115,7 +115,7 @@ export function Neurons() {
         Spot-check verification
       </H3>
       <Formula
-        label="verifySimResult() — server/neurons/coordinator.ts"
+        label="result verification — server/neurons/coordinator.ts"
         rows={[
           ['checked rows', `${NEURON.spotRows} distinct rows, crypto.randomInt`, 'all rows if the job has ≤ 4'],
           ['reference', 'bestMatchesCPU(a, b, rows, cols, 256, checked)', 'shared/vectorize.ts'],
@@ -140,7 +140,7 @@ export function Neurons() {
         ]}
       />
       <p>
-        One INK per 100 MFLOP of verified work, plus 15% per zone below EPI. A failed job earns 0. A BATHY job at full size: 2 · 64 · 2048 · 256 ={' '}
+        One INK per 100 MFLOP of verified work, plus 15% per tier below EPI. A failed job earns 0. A BATHY job at full size: 2 · 64 · 2048 · 256 ={' '}
         {fmtInt(zoneJob('BATHY').flops)} FLOPs → 0.671 · 1.30 = <b>{zoneJob('BATHY').ink.toFixed(2)} INK</b>. Balances are kept per verified wallet (valid session
         token, <Link to="/docs/economics">10.3</Link>), otherwise per anonymous device id, otherwise per label.
       </p>

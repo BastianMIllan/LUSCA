@@ -46,7 +46,7 @@ const TERMS: [string, string][] = [
 
 function connText(conn: string): string {
   const srv = serverState(conn)
-  if (srv === 'live') return 'server live · INK is verified'
+  if (srv === 'live') return 'server live · every job spot-checked'
   if (srv === 'connecting') return 'connecting to the LUSCA server…'
   return UNREACHABLE_TEXT
 }
@@ -94,7 +94,7 @@ export default function Node() {
                 </span>
               </div>
               <h1 className="display nd-h1">
-                <span>Plug in.</span>
+                <span>Connect a GPU.</span>
                 <span>Earn INK.</span>
               </h1>
               <p className="nd-lede-hero">
@@ -172,7 +172,7 @@ export default function Node() {
                 </span>
                 ready
               </p>
-              <p className="floor-h display">Plug in. Earn INK.</p>
+              <p className="floor-h display">Connect a GPU. Earn INK.</p>
             </div>
             <div className="nd-actions floor-cta">
               <StartButton />

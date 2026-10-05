@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { NEURON } from '../facts'
-import { INK_LINE, PayoutRulesList, payoutStatus, usePayoutRules } from '../payout'
+import { INK_LINE, PayoutRulesList, payoutStatus, sentence, usePayoutRules } from '../payout'
 import { C, Callout, Code, H3, Spec, Src } from '../ui'
 
 const SIGN_IN_MESSAGE = `lusca.ink wants you to sign in with your Solana account:
@@ -20,7 +20,7 @@ export function Economics() {
         {INK_LINE} No amount is guaranteed: a wallet’s payout depends on the pool for that period and on its share of the period’s INK.
       </p>
       <p>
-        Status on this server: <b>{payoutStatus(view.mode)}</b>.
+        Status on this server: <b>{sentence(payoutStatus(view.mode, view.failed))}</b>
       </p>
 
       <H3 id="economics-today" n="10.1">

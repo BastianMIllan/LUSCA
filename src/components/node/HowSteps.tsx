@@ -15,10 +15,10 @@ const STATE_TEXT: Record<StepState, string> = {
 }
 
 const LINES = [
-  'Your browser tells LUSCA which graphics card it can use. Nothing is sent.',
+  'Your browser reports which graphics card it can use. This runs locally; nothing is sent until jobs start.',
   'A real math workload is timed on your GPU to measure its speed.',
   'Your speed sets your tier. Deeper tier = bigger jobs + a bigger INK bonus.',
-  'Your GPU checks data LUSCA collects. The server re-checks it and pays INK.',
+  'Your GPU checks pages LUSCA collects. The server spot-checks 4 random rows of each result and credits INK.',
 ]
 
 const IDS = ['detect', 'bench', 'zone', 'dive']

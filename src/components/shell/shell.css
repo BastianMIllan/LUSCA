@@ -198,6 +198,37 @@
   flex: none;
 }
 
+.wallet-err .wallet-err-links,
+.nav-err-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 6px;
+}
+
+.wallet-err-links a,
+.nav-err-links a {
+  color: var(--hot);
+  text-decoration: none;
+}
+
+.wallet-err-links a:hover,
+.nav-err-links a:hover {
+  text-decoration: underline;
+}
+
+.nav-err-links {
+  margin-top: 0;
+  padding: 0 var(--gutter) 14px;
+  font-size: var(--t-sm);
+}
+
+.nav-err-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
 .nav-static {
   color: var(--fg);
 }
@@ -235,6 +266,20 @@
   display: block;
   height: 1px;
   background: var(--fg);
+  transition: transform 0.18s ease;
+}
+
+/* open drawer: the two lines cross into an X (gap 6px + 1px line → ±3.5px) */
+.burger[aria-expanded='true'] span:first-child {
+  transform: translateY(3.5px) rotate(45deg);
+}
+.burger[aria-expanded='true'] span:last-child {
+  transform: translateY(-3.5px) rotate(-45deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .burger span {
+    transition: none;
+  }
 }
 
 /* ─── status bar ──────────────────────────────────────── */

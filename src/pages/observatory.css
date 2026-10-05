@@ -234,11 +234,12 @@
 }
 .r-row {
   display: grid;
-  grid-template-columns: 8px 44px 64px 52px 1fr 34px;
+  grid-template-columns: 8px 40px minmax(0, 1fr) 56px 44px;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
+  row-gap: 1px;
   width: 100%;
-  padding: 5px 12px;
+  padding: 6px 12px;
   text-align: left;
   font-family: var(--f-mono);
   font-size: var(--t-2xs);
@@ -279,6 +280,8 @@
   color: var(--fg-1);
 }
 .r-host {
+  grid-column: 3 / -1;
+  grid-row: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -848,7 +851,31 @@
     display: none;
   }
   .r-row {
-    grid-template-columns: 8px 44px 64px 52px 1fr 34px;
+    min-height: 44px;
+  }
+  .pipe-sub,
+  .lad-h {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .insp-more {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin: -14px 0;
+  }
+}
+
+/* full-width roster (one column): one line per agent, host in its own track */
+@media (max-width: 1100px) and (min-width: 641px) {
+  .r-row {
+    grid-template-columns: 8px 44px 140px 64px minmax(0, 1fr) 56px;
+  }
+  .r-host {
+    grid-column: auto;
+    grid-row: auto;
   }
 }
 

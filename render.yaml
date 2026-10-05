@@ -53,7 +53,8 @@ services:
         value: "1"
       # Takedown / abuse contact (e-mail or URL). Shown in LuscaBot's user-agent, sent as
       # From: when it is an e-mail, and published on /privacy and /terms. Render asks for
-      # it when the Blueprint is created; leave it empty to keep the README pointer.
+      # it when the Blueprint is created. Set it to a monitored address: when empty, LuscaBot
+      # sends no From: header, /privacy and /terms list no contact, and boot logs a warning.
       - key: LUSCA_BOT_CONTACT
         sync: false
       # Wallet sign-in: host named in the signed message; must match the public URL.

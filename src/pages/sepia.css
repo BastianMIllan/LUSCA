@@ -1388,6 +1388,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+@media (max-width: 720px) {
+  .ar-arch,
+  .ds-t-s {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
 .ar-stages {
   list-style: none;
   display: grid;

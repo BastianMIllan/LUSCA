@@ -194,10 +194,14 @@ function fmtMs(ms: number): string {
 function fmtG(g: number): string {
   return g >= 100 ? Math.round(g).toLocaleString('en-US') : g.toFixed(1)
 }
-/** Last 4 alphanumerics: distinctive for both random ids and prefixed counters ("job0020" → "0020"). */
+/**
+ * The distinctive part of a job id. Server ids are `j<seq36>-<conn6>`: the sequence before the
+ * dash changes per job while the connection suffix never does, so keep the sequence part.
+ */
 function shortId(id: string): string {
-  const alnum = id.replace(/[^a-zA-Z0-9]/g, '')
-  return (alnum || id).slice(-4)
+  const head = id.split('-')[0] || id
+  const alnum = head.replace(/[^a-zA-Z0-9]/g, '')
+  return (alnum || id).slice(-6)
 }
 function randomHex(n: number): string {
   const bytes = new Uint8Array(Math.ceil(n / 2))
