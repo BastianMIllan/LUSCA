@@ -4,7 +4,7 @@ services:
   - type: web
     name: lusca
     runtime: node
-    plan: starter
+    plan: standard            # 1 CPU / 2 GB
     region: oregon
     buildCommand: npm ci --include=dev && npm run build
     startCommand: node --import tsx server/index.ts
@@ -12,7 +12,7 @@ services:
     disk:
       name: lusca-data
       mountPath: /var/data
-      sizeGB: 1
+      sizeGB: 2
     envVars:
       - key: HOST
         value: 0.0.0.0
@@ -21,19 +21,18 @@ services:
         value: "1"
       - key: LUSCA_DATA
         value: /var/data/lusca
-      # sized for 0.5 CPU / 512 MB
       - key: LUSCA_AGENTS
-        value: "16"
+        value: "24"
       - key: LUSCA_CORPUS_CHARS
-        value: "8000000"
+        value: "24000000"
       - key: LUSCA_MEMORY_PAGES
-        value: "6000"
+        value: "20000"
       - key: LUSCA_TRAIN_DUTY
-        value: "0.4"
+        value: "0.6"
       - key: NODE_OPTIONS
-        value: --max-old-space-size=300
-      # keep the 1 GB disk from filling: rotate dataset.jsonl at 200 MB, keep the 3 newest archives
+        value: --max-old-space-size=1200
+      # keep the 2 GB disk from filling: rotate dataset.jsonl at 350 MB, keep the 3 newest archives
       - key: LUSCA_DATASET_MAX_MB
-        value: "200"
+        value: "350"
       - key: LUSCA_DATASET_KEEP
         value: "3"

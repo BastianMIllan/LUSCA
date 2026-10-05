@@ -102,7 +102,7 @@ DESIGN.md      the design system
 ## Deploy (Render)
 
 `render.yaml` is a Render Blueprint: one web service runs the API, the WebSocket and the built
-frontend from a single Node process, with a 1 GB persistent disk for the dataset, the SEPIA
+frontend from a single Node process, with a 2 GB persistent disk for the dataset, the SEPIA
 checkpoint and the INK ledger.
 
 | setting | value |
@@ -110,19 +110,23 @@ checkpoint and the INK ledger.
 | build | `npm ci --include=dev && npm run build` |
 | start | `node --import tsx server/index.ts` |
 | health check | `/api/health` |
-| plan | Starter (0.5 CPU / 512 MB); measured ~310 MB RSS with the settings below |
+| plan | Standard (1 CPU / 2 GB) |
 
-Extra environment variables for small instances:
+Environment for the deployed service:
 
-| var | Render value | |
+| var | value | |
 |---|---|---|
 | `HOST` | `0.0.0.0` | listen on all interfaces |
 | `LUSCA_TRUST_PROXY` | `1` | Render's edge is one proxy hop; per-IP limits see the real client |
 | `LUSCA_DATA` | `/var/data/lusca` | on the persistent disk |
-| `LUSCA_AGENTS` | `16` | crawler agents |
-| `LUSCA_CORPUS_CHARS` | `8000000` | SEPIA's in-memory corpus cap (default 24M) |
-| `LUSCA_MEMORY_PAGES` | `6000` | pages kept in memory for search and GPU jobs (default 20k) |
-| `LUSCA_TRAIN_DUTY` | `0.4` | share of one core the trainer may use (default 0.85) |
-| `NODE_OPTIONS` | `--max-old-space-size=300` | keeps the heap inside 512 MB |
-| `LUSCA_DATASET_MAX_MB` | `200` | rotate `dataset.jsonl` into an archive past 200 MB |
-| `LUSCA_DATASET_KEEP` | `3` | keep the 3 newest archives so the 1 GB disk never fills |
+| `LUSCA_AGENTS` | `24` | crawler agents |
+| `LUSCA_CORPUS_CHARS` | `24000000` | SEPIA's in-memory corpus cap |
+| `LUSCA_MEMORY_PAGES` | `20000` | pages kept in memory for search and GPU jobs |
+| `LUSCA_TRAIN_DUTY` | `0.6` | share of one core the trainer may use |
+| `NODE_OPTIONS` | `--max-old-space-size=1200` | heap ceiling inside 2 GB |
+| `LUSCA_DATASET_MAX_MB` | `350` | rotate `dataset.jsonl` into an archive past 350 MB |
+| `LUSCA_DATASET_KEEP` | `3` | keep the 3 newest archives so the disk never fills |
+
+On Starter (0.5 CPU / 512 MB) use `LUSCA_AGENTS=12`, `LUSCA_CORPUS_CHARS=8000000`,
+`LUSCA_MEMORY_PAGES=6000`, `LUSCA_TRAIN_DUTY=0.15`, `NODE_OPTIONS=--max-old-space-size=300`,
+`LUSCA_DATASET_MAX_MB=200` and a 1 GB disk.
