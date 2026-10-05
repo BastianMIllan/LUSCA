@@ -15,7 +15,7 @@ export const CRAWL = {
   robotsTimeoutS: 10,
   robotsMaxKB: 512,
   // server/crawler/hosts.ts
-  minIntervalMs: 1500,
+  minIntervalMs: 2000,
   errorsBeforeBackoff: 3,
   errorBackoffMin: 5,
   // server/crawler/fetcher.ts

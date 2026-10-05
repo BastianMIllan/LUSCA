@@ -124,8 +124,8 @@ function Hero() {
           </span>
         </h1>
         <p className="hero-p">
-          LUSCA is a swarm of AI agents that reads the crypto web and trains an open AI model on what it finds. <b>Plug in your GPU</b> to check its
-          work, and earn <b className="hot">INK</b> for every job the network verifies.
+          LUSCA is a swarm of crawler agents that reads the crypto web and trains a small AI model, in public, on what it keeps. <b>Plug in your GPU</b>{' '}
+          to check its work, and earn <b className="hot">INK</b> points for every job the network verifies.
         </p>
         <div className="hero-cta">
           <Link to="/node" className="btn primary lg">
@@ -153,6 +153,7 @@ function Hero() {
 function HowItWorks() {
   const s = useSampled((st) => st.stats, 800)
   const m = useSampled((st) => st.model, 800)
+  const conn = useSampled((st) => st.conn, 1000)
   const steps = [
     {
       n: '01',
@@ -166,8 +167,8 @@ function HowItWorks() {
     {
       n: '02',
       k: 'learn',
-      t: 'An open AI model learns from it',
-      d: 'Every kept page becomes training data for SEPIA, an AI model that learns live. You can watch it improve and type to it.',
+      t: 'A small AI model learns from it',
+      d: 'Every kept page becomes training data for SEPIA, a small AI model that trains in public. You can watch it improve and type to it.',
       live: m.step ? `step ${fmtInt(m.step)} · loss ${m.loss.toFixed(3)}` : 'warming up',
       to: '/sepia',
       cta: 'see the model',
@@ -185,7 +186,9 @@ function HowItWorks() {
   return (
     <section className="sec how" id="how">
       <SecHead i="01" kicker="how it works" title="Three steps. All live.">
-        Everything on this site is running for real, right now. The numbers below update as the swarm works.
+        {conn === 'live'
+          ? 'Everything below is the running system. The numbers update as the swarm works.'
+          : 'This is a recording of a real crawl. Run LUSCA locally, or connect to a live server, to see it now.'}
       </SecHead>
       <ol className="how-steps">
         {steps.map((st) => (
@@ -283,7 +286,7 @@ function StartEarning() {
             </li>
             <li>
               <span className="need-k mono">wallet</span>
-              <span>optional; LUSCA never asks you to sign anything</span>
+              <span>optional; on testnet LUSCA never asks you to sign anything</span>
             </li>
           </ul>
           <div className="start-cta">
@@ -345,20 +348,21 @@ function Tiers() {
 /* ─── 04 why it pays more ────────────────────────────────── */
 
 const VERSUS: [string, string, string][] = [
-  ['who does the work', 'the team’s servers. you buy a slot and wait.', 'you do, with a browser tab or a GPU. every job is checked.'],
-  ['how rewards are split', 'equal shares for every slot that clears a minimum.', 'by verified work, so extra wallets earn nothing extra.'],
-  ['earning limit', 'stops at 2× what you paid, then the slot dies.', 'no limit. you are paid for as long as you contribute.'],
-  ['how many can join', 'a fixed number of slots. sales pause when full.', 'anyone. every GPU that joins adds capacity.'],
-  ['where the money comes from', 'trading fees only. no volume, no payout.', 'trading fees plus data licensing, model access and compute.'],
-  ['what you can see', 'a screenshot and a process table.', 'every decision each agent makes, live.'],
+  ['who does the work', 'the team’s servers. you burn about 2 SOL of tokens for a share of fees, then wait.', 'you do, with a browser tab or a GPU. every job is spot-checked.'],
+  ['how rewards are split', 'equal shares for every uncapped crawler that reads 25 new pages in a 12-hour round. the team’s scheduler clears that bar, not the owner.', 'by verified work, so extra wallets earn nothing extra.'],
+  ['earning limit', 'earning stops at 2× the SOL burned; the crawler keeps working unpaid. the cap was added retroactively on day one.', 'no slot cap. points accrue for every verified job.'],
+  ['how many can join', '100 crawlers for sale. sales paused, reopened and paused again on day one.', 'anyone, while there is unchecked work.'],
+  ['where the money comes from', '40% of trading fees, nothing else. hourly volume fell about 95% during day one.', 'nothing yet: this is a testnet. planned: trading fees plus paid data products.'],
+  ['what you can see', 'a live page camera with each crawler’s reasoning, an open api and on-chain payouts.', 'every decision each agent makes, live. on-chain receipts are planned.'],
   ['your gpu', 'not used.', 'one click in the browser. five tiers, EPI to HADAL.'],
 ]
 
 function WhyMore() {
   return (
     <section className="sec versus" id="why">
-      <SecHead i="04" kicker="why it pays more" title="Spiders wait. Octopi hunt.">
-        Spider-style crawler projects sell you a slot and pay you from trading fees. LUSCA pays for real work that the network can check.
+      <SecHead i="04" kicker="how it differs" title="Spiders wait. Octopi hunt.">
+        Buy-a-slot crawler projects sell a share of trading fees while their own servers do the crawling. LUSCA credits the work you do yourself, today
+        as testnet points.
       </SecHead>
       <div className="vs-table" role="table">
         <div className="vs-row vs-headrow" role="row">
@@ -385,6 +389,9 @@ function WhyMore() {
           </div>
         ))}
       </div>
+      <p className="vs-foot mono">
+        spider-style figures: public api and on-chain data, 4 oct 2026, 21:00–23:15 utc. rules in these projects change often.
+      </p>
       <div className="anatomy-cta">
         <Link to="/earn" className="btn">
           see the numbers →
@@ -552,8 +559,8 @@ function WhyOctopus() {
           <h2 className="display">of an octopus's neurons live in its arms.</h2>
           <p>
             Each arm tastes, decides and grabs on its own; the brain only sets direction. LUSCA works the same way. Each agent picks its next link and
-            judges every page by itself. The center only coordinates, keeps the dataset and trains the model, so the swarm grows with every agent and
-            every GPU that joins.
+            judges every page by itself. The center only coordinates, keeps the dataset and trains the model. The swarm widens with every agent that joins,
+            and every GPU checks more of its work.
           </p>
           <div className="paper-facts">
             <div>
@@ -586,17 +593,17 @@ const FAQ: [string, ReactNode][] = [
       in proportion to INK. <Link to="/earn">How rewards work →</Link>
     </>,
   ],
-  ['Is my wallet safe?', 'LUSCA only reads your public address to credit INK to it. It never asks you to sign a message or a transaction. A wallet is optional.'],
+  ['Is my wallet safe?', 'On testnet, LUSCA only reads your public address to credit INK to it. It never asks you to sign a message or a transaction. A wallet is optional.'],
   ['Will it slow down my computer?', 'It uses your GPU only while the Start earning tab is open and visible, and pauses as soon as you switch away. You can stop it any time.'],
   [
     'Which GPUs work?',
     'Any GPU in Chrome or Edge 113+, including laptop graphics. Faster cards land in deeper tiers and earn a bigger bonus. No WebGPU? A slower CPU mode still works.',
   ],
   [
-    'Is the crawling legal and polite?',
+    'Is the crawling polite?',
     <>
-      Agents obey each site's robots.txt, identify themselves as LuscaBot, and wait at least 2 seconds between requests to the same site. Any site can opt
-      out. <Link to="/docs/ethics">Crawler ethics →</Link>
+      Agents obey robots.txt and AI-training opt-outs (TDMRep headers, noai tags and robots rules aimed at AI crawlers), identify themselves as LuscaBot,
+      and wait at least 2 seconds between requests to the same site. Any site can opt out. <Link to="/docs/ethics">Crawler ethics →</Link>
     </>,
   ],
 ]

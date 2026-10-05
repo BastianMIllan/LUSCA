@@ -26,8 +26,10 @@ const SOURCES = [
   { k: 'compute resale', d: 'idle neuron capacity for embedding jobs' },
 ]
 
-// The spider model, as published on crawlnet.network/spawn (observed 2026-10-04)
-const SPIDER = { share: 0.4, costUsd: 261, cap: 2, maxSlots: 100 }
+// The spider model: public API + on-chain data, 2026-10-04 23:10 UTC. A slot costs 100k tokens
+// (≈1.97 SOL ≈ $239 then; it moves with price). 40% of creator fees per 12-hour round is split among
+// eligible, uncapped crawlers (75 of 99 at the snapshot). Earning stops at 2× the SOL burned.
+const SPIDER = { share: 0.4, costUsd: 239, cap: 2, maxSlots: 100, eligible: 0.8 }
 
 function Flow() {
   // left: sources, center: treasury, right: splits — a brutalist sankey
@@ -98,12 +100,11 @@ function Calculator() {
 
   const r = useMemo(() => {
     const fees = volume * (feeBps / 10_000)
-    // spider: 40% of fees, equal split across min(people, slots) crawlers, capped at 2× cost
-    const crawlers = Math.min(people, SPIDER.maxSlots)
+    // spider: 40% of fees, equal split across the eligible, uncapped share of sold slots
+    const crawlers = Math.max(1, Math.round(Math.min(people, SPIDER.maxSlots) * SPIDER.eligible))
     const spiderDaily = (fees * SPIDER.share) / Math.max(1, crawlers)
     const spiderLifetime = SPIDER.costUsd * SPIDER.cap
     const spiderDays = spiderDaily > 0 ? spiderLifetime / spiderDaily : Infinity
-    const spiderNet = spiderLifetime - SPIDER.costUsd
     // lusca: 55% of (fees + other revenue), split by verified INK. INK/sec ∝ your throughput × zone bonus;
     // the network is assumed to average a BATHY-class neuron (~2.7 TFLOPS effective, bonus 1.3).
     const TYP_GFLOPS = [200, 900, 2700, 6500, 14000]
@@ -112,11 +113,10 @@ function Calculator() {
     const luscaDaily = 0.55 * (fees + other) * Math.min(1, yourShare)
     const watts = [60, 150, 220, 350, 600][zone]
     const power = (watts / 1000) * 24 * kwh
-    return { fees, spiderDaily, spiderDays, spiderNet, luscaDaily, power, luscaNet: luscaDaily - power, crawlers }
+    return { fees, spiderDaily, spiderDays, luscaDaily, power, luscaNet: luscaDaily - power, crawlers }
   }, [volume, feeBps, other, people, zone, kwh])
 
   const usd = (v: number) => (Math.abs(v) >= 1000 ? `$${fmtCompact(v, 1)}` : `$${v.toFixed(2)}`)
-  const better = r.luscaNet / Math.max(0.01, r.spiderDaily)
 
   return (
     <div className="calc">
@@ -161,22 +161,22 @@ function Calculator() {
           <div className="co-sub mono">per crawler / day</div>
           <div className="kv">
             <span>capital burned</span>
-            <span>${SPIDER.costUsd} per slot</span>
+            <span>~${SPIDER.costUsd} per slot · moves with price</span>
           </div>
           <div className="kv">
-            <span>slots</span>
+            <span>paid slots</span>
             <span>
-              {r.crawlers} / {SPIDER.maxSlots}
+              {r.crawlers} eligible of {Math.min(people, SPIDER.maxSlots)} sold
               {people > SPIDER.maxSlots ? ' · sold out' : ''}
             </span>
           </div>
           <div className="kv">
             <span>ceiling</span>
-            <span>2× → dies after {Number.isFinite(r.spiderDays) ? `${r.spiderDays.toFixed(1)} days` : '—'}</span>
+            <span>earning stops at 2×{Number.isFinite(r.spiderDays) ? ` · ~${r.spiderDays.toFixed(1)} days at this volume` : ''}</span>
           </div>
           <div className="kv">
-            <span>best-case net</span>
-            <span>+${r.spiderNet} per slot, then re-buy</span>
+            <span>measured after day 1</span>
+            <span>0.8–1.8 SOL per slot vs ~2 SOL cost</span>
           </div>
         </div>
         <div className="co co-us">
@@ -200,13 +200,9 @@ function Calculator() {
             <span>ceiling</span>
             <span>none · paid while you work</span>
           </div>
-          <div className="kv">
-            <span>vs spider</span>
-            <span className={better >= 1 ? 'hot' : ''}>{Number.isFinite(better) ? `${better.toFixed(1)}×` : '—'} per day</span>
-          </div>
         </div>
         <p className="calc-note mono">
-          model, not a promise. assumes a typical GPU for your tier in a network averaging BATHY-tier neurons (INK ∝ throughput × tier bonus); spider figures use the published rules (40% of creator fees, equal split, 100 slots, 2× cap, ~$261 burn). INK has no monetary value on testnet.
+          model, not a promise. the lusca side is the proposed mainnet design: it assumes a typical GPU for your tier in a network averaging BATHY-tier neurons (INK ∝ throughput × tier bonus). spider figures use the live rules from public api and on-chain data on 4 oct 2026 (40% of creator fees, split among eligible uncapped crawlers, 100 slots, earning stops at 2×, ~$239 burn). those rules have changed several times. INK has no monetary value on testnet.
         </p>
       </div>
     </div>
@@ -253,17 +249,17 @@ export default function Earn() {
         </div>
         <div className="ep-cmp">
           <div className="ep-c">
-            <div className="label">of every $1 of fees, paid to contributors</div>
+            <div className="label">of every $1 of creator fees, routed to participants</div>
             <div className="ep-bars">
               <div className="ep-bar">
-                <span className="ep-bar-l mono">spider</span>
+                <span className="ep-bar-l mono">spider · live rule</span>
                 <span className="ep-bar-t">
                   <i style={{ width: '40%' }} />
                 </span>
                 <span className="ep-bar-v num">$0.40</span>
               </div>
               <div className="ep-bar us">
-                <span className="ep-bar-l mono">lusca</span>
+                <span className="ep-bar-l mono">lusca · proposal</span>
                 <span className="ep-bar-t">
                   <i style={{ width: '55%' }} />
                 </span>
@@ -271,8 +267,8 @@ export default function Earn() {
               </div>
             </div>
             <p className="ep-p">
-              <b>Spider</b> is the buy-a-slot model: pay ~${SPIDER.costUsd} for a crawler slot, share 40% of trading fees, stop at 2×. LUSCA pays 55% — and fees
-              are only one of five revenue sources.
+              <b>Spider</b> is the buy-a-slot model: burn ~${SPIDER.costUsd} of tokens for a crawler slot that shares 40% of trading fees until it has earned
+              2×. LUSCA's mainnet proposal routes 55% to contributors, from fees and planned data products. Today LUSCA is a testnet and pays points, not money.
             </p>
           </div>
         </div>
@@ -316,13 +312,13 @@ export default function Earn() {
           </div>
           <div className="rule rule-plan">
             <span className="rule-k">
-              <b>Add an agent</b>
-              <span className="mono">keeper</span>
+              <b>Suggest a site</b>
+              <span className="mono">scout</span>
             </span>
-            <span className="rule-f mono">INK = Σ taste score × log₁₀(tokens) per kept page</span>
+            <span className="rule-f mono">INK = Σ taste score × log₁₀(tokens) per kept page from your site</span>
             <span className="rule-d">
-              Spawning an agent on the <Link to="/agents">Agents</Link> page is free and works today. From epoch 1, every page it gets into the dataset will
-              earn INK for your address.
+              Point the swarm at a crypto site it has not found. If its pages pass the taste score and get kept, you earn INK. Agents you add on the{' '}
+              <Link to="/agents">Agents</Link> page are a free testnet demo and earn nothing.
             </span>
             <span className="rule-s">
               <span className="tag">planned · epoch 1</span>
@@ -376,7 +372,7 @@ export default function Earn() {
           <h2 id="ep-money-h" className="display">
             Where the money comes from
           </h2>
-          <p>Five revenue sources fill one treasury. Contributors get the biggest cut — 55%, split by INK — paid from revenue, not from printing tokens.</p>
+          <p>The planned mainnet design: five revenue sources fill one treasury, and contributors get the biggest cut (55%, split by INK), paid from revenue rather than by printing tokens. None of these sources exists yet on testnet.</p>
         </div>
         <div className="panel ep-flow">
           <Flow />

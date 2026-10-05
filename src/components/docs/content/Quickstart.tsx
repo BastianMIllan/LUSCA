@@ -138,7 +138,7 @@ npm run dev`}</Code>
           <tr>
             <td className="mono strong">crawler-state.json</td>
             <td className="mono small">crawler</td>
-            <td>Counters that cannot be derived from the dataset (rejected, errors, dupes) and semantic-duplicate flags. Saved every 30 s.</td>
+            <td>Counters that cannot be derived from the dataset (rejected, errors, dupes) and near-duplicate flags from GPU jobs. Saved every 30 s.</td>
           </tr>
           <tr>
             <td className="mono strong">sepia.ckpt</td>

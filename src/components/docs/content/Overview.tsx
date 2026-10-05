@@ -19,7 +19,7 @@ const STATUS: [string, Status, string][] = [
   ['Relevance scoring against a weighted lexicon, exact-hash and 64-bit SimHash dedupe', 'live', 'lexicon.ts · simhash.ts'],
   ['Append-only dataset with url + host provenance on every line', 'live', 'server/data/dataset.jsonl'],
   [`${MODEL.name}: a ${fmtInt(MODEL.params)}-parameter character MLP, trained continuously on CPU, checkpointed`, 'live', 'server/trainer'],
-  ['WebGPU detection, GEMM benchmark, zone assignment, semantic-dedupe jobs, CPU spot-check, INK ledger', 'live', 'src/lib/gpu · server/neurons'],
+  ['WebGPU detection, GEMM benchmark, zone assignment, near-duplicate jobs, CPU spot-check, INK ledger', 'live', 'src/lib/gpu · server/neurons'],
   ['Replay of a recorded real session when no server is reachable; a labelled SIM feed as last resort', 'live', 'src/lib/live.ts'],
   ['License-aware dataset export: exclude non-commercial hosts from commercial licenses', 'next', 'not built'],
   ['SEPIA-1: GPT-style decoder (~124M params) trained by BATHY+ neurons', 'next', 'not started'],
@@ -36,7 +36,7 @@ export function Overview() {
         core-dev news — keeps the pages that score as crypto-relevant, and trains a small model on them while you watch.
       </p>
       <p>
-        Users can attach a GPU from a browser tab. It does real side work for the crawl — semantic near-duplicate search over page vectors — and the
+        Users can attach a GPU from a browser tab. It does real side work for the crawl — near-duplicate search over hashed word vectors — and the
         coordinator re-computes part of every answer on the CPU before it credits <b>INK</b>, a testnet points balance. Every fetch, score, rejection,
         training step and verdict is broadcast as it happens. The Live page animates nothing that did not happen.
       </p>

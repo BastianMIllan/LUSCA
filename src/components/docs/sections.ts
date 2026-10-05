@@ -13,7 +13,7 @@ export const DOC_SECTIONS: DocSectionMeta[] = [
   { n: '03', slug: 'arms', title: 'Arms', kicker: 'the 8 topic areas · seed pages · host priors' },
   { n: '04', slug: 'ethics', title: 'Crawler ethics', kicker: 'robots.txt · politeness · opt-out · licenses' },
   { n: '05', slug: 'taste', title: 'Taste score', kicker: 'how relevance is scored, exactly as implemented' },
-  { n: '06', slug: 'dedupe', title: 'Duplicates', kicker: 'exact hash · 64-bit simhash · gpu semantic pass' },
+  { n: '06', slug: 'dedupe', title: 'Duplicates', kicker: 'exact hash · 64-bit simhash · gpu vector pass' },
   { n: '07', slug: 'sepia', title: 'SEPIA', kicker: 'the model the agents feed · honest about its size' },
   { n: '08', slug: 'neurons', title: 'Neurons & checking', kicker: 'webgpu → benchmark → tier → jobs → spot-check → ink' },
   { n: '09', slug: 'protocol', title: 'Protocol', kicker: 'websocket messages and rest routes' },

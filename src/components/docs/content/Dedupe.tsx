@@ -65,7 +65,7 @@ export function Dedupe() {
           </tr>
           <tr>
             <td className="r num">4</td>
-            <td className="strong hot">semantic</td>
+            <td className="strong hot">vector</td>
             <td className="mono small">
               cosine of {VEC_DIM}-dim hashed BoW
             </td>
@@ -114,7 +114,7 @@ export function Dedupe() {
       </p>
 
       <H3 id="dedupe-semantic" n="6.3">
-        GPU semantic pass
+        GPU vector pass
       </H3>
       <p>
         SimHash only sees shared word sequences. Two write-ups of the same exploit in different words pass it. That gap is the work neurons do. Every
@@ -135,7 +135,7 @@ export function Dedupe() {
         A job compares the newest page vectors (rows) against a block of the corpus (columns, from a cursor that cycles through the newest{' '}
         {CRAWL.memoryPages.toLocaleString('en-US')} pages), excluding the row pages themselves. For each row the neuron returns the best column and its
         cosine. The coordinator verifies the result (<Link to="/docs/neurons">08</Link>), then re-computes the cosine of every candidate pair on the CPU;
-        pairs at ≥ {NEURON.dupThreshold} are reported to the crawler as semantic near-duplicates.
+        pairs at ≥ {NEURON.dupThreshold} are reported to the crawler as near-duplicates (a word-vector match, not a meaning match).
       </p>
       <Callout kind="honest" title="flag, not delete">
         A semantic flag is recorded — in <C>crawler-state.json</C>, the dupes counter and a trace on the agent that stored the page — but the page is{' '}

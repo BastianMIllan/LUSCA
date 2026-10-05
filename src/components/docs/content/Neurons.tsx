@@ -39,7 +39,7 @@ export function Neurons() {
     <>
       <p className="dlead">
         A neuron is a GPU — or a CPU, slowly — attached to the coordinator over the same WebSocket the Live page uses. It does one kind of work today:
-        blocks of cosine similarity for semantic dedupe. The work is cheap to check, which is why it was chosen.
+        blocks of cosine similarity for near-duplicate detection. The work is cheap to check, which is why it was chosen.
       </p>
 
       <H3 id="neurons-pipeline" n="8.1">
@@ -195,7 +195,7 @@ export function Neurons() {
         What the results are for
       </H3>
       <p>
-        Verified rows with cosine ≥ {NEURON.dupThreshold} become semantic near-duplicate flags on the crawler (<Link to="/docs/dedupe">06.3</Link>).
+        Verified rows with cosine ≥ {NEURON.dupThreshold} become near-duplicate flags on the crawler (<Link to="/docs/dedupe">06.3</Link>).
         Before marking, the coordinator recomputes the cosine of each candidate pair on the CPU — one 256-dim dot product — so a neuron that passed the
         spot-check still cannot fabricate duplicates on rows that were not checked.
       </p>

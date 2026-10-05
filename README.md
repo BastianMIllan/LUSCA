@@ -73,7 +73,7 @@ Everything on screen is driven by the running system — nothing is a canned ani
   stream to the UI; `/sepia` lets you talk to it.
 - **Neurons** (`src/lib/gpu`, `server/neurons`): the browser detects your GPU with WebGPU,
   benchmarks it with a tiled WGSL matmul, assigns a depth zone (EPI → HADAL), then runs
-  semantic near-duplicate jobs over the corpus on your GPU. The coordinator re-computes random
+  near-duplicate jobs (hashed word vectors) over the corpus on your GPU. The coordinator re-computes random
   rows of every job on CPU; pass → INK. Results flag real duplicates in the dataset.
 - **Replay**: if no server is reachable, the client replays a recorded real session
   (`public/replay/session.json`); with no recording either, a clearly-labelled `SIM` feed runs.
