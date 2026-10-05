@@ -221,6 +221,14 @@ function metaContent(root: HTMLElement, sel: string): string {
 // the recursive text getters; text is now gathered iteratively when that happens.
 // (Re-parsing with parseNoneClosedTags: false is NOT a fallback: that mode is
 // quadratic on deep unclosed nesting — ~16 s for 5000 unclosed <div>.)
+// Personal data never enters the dataset, the model or the live feed: emails and phone numbers
+// are replaced before anything is scored, stored or broadcast.
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const PHONE_RE = /(?<![\w.\/#-])\+?\(?\d{1,4}\)?[ .-]\d{2,4}[ .-]\d{3,4}(?:[ .-]\d{2,4})?(?![\w.\/-])/g
+export function redactPII(text: string): string {
+  return text.replace(EMAIL_RE, '[email]').replace(PHONE_RE, '[phone]')
+}
+
 export function extract(rawHtml: string, baseUrl: string): Extracted {
   return extractWith(rawHtml, baseUrl, PARSE_OPTS)
 }
@@ -360,6 +368,7 @@ function extractWith(rawHtml: string, baseUrl: string, opts: typeof PARSE_OPTS):
     }
   }
 
+  text = redactPII(text)
   const words = text ? text.split(/\s+/).filter(Boolean).length : 0
-  return { title, text, words, links, canonical, noindex, nofollow, tdmReserved }
+  return { title: redactPII(title), text, words, links, canonical, noindex, nofollow, tdmReserved }
 }

@@ -1,4 +1,7 @@
-node_modules
-dist
 *.local
+.claude/
+.env
+.env.*
+dist
 dist-static
+node_modules
