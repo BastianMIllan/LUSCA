@@ -12,6 +12,7 @@ import type {
   SimJob,
   SimResult,
   Stats,
+  TrainJob,
   Trace,
   ClientMsg,
 } from '../shared/protocol.ts'
@@ -73,12 +74,35 @@ export interface TrainerApi {
   lossHistory(): LossPoint[]; // downsampled to <= 1000 points
   samples(): { step: number; text: string }[]; // newest first, <= 20
   generate(prompt: string, n: number, temperature: number): Promise<{ text: string; ms: number }>;
+  /** Issue a SEPIA gradient job for a neuron (batch per its tier). null when the corpus is too small / training is paused. */
+  issueTrainJob(req: { neuronKey: string; batch: number; haveVersion: number | null }): Promise<TrainJob | null>;
+  /**
+   * Check (and, when audited, fully recompute) a neuron's gradient, then apply it with the server's optimizer.
+   * 'applied' = cheap checks passed, no full audit; 'audited' = full audit passed (and applied);
+   * 'audit-failed' = full audit failed; 'rejected' = cheap checks failed; 'stale' = base too old to apply
+   * (`audited` tells whether it was fully verified). `flops` = verified work of the job.
+   */
+  submitTrainResult(req: { neuronKey: string; jobId: string; grad: Uint8Array; loss: number; forceAudit: boolean }): Promise<{ verdict: 'applied' | 'audited' | 'audit-failed' | 'rejected' | 'stale'; reason: string; flops: number; audited: boolean }>;
+  trainStats(): TrainStats;
+}
+
+/** Training-network counters (merged into ModelInfo). */
+export interface TrainStats {
+  version: number;
+  gpuSteps: number;
+  serverSteps: number;
+  gpuSamples: number;
+  contributors24h: number;
+  audits: { ok: number; failed: number };
+  gpuStepsPerMin: number;
 }
 
 /** server/neurons/coordinator.ts — `export function createCoordinator(opts): CoordinatorApi` */
 export interface CoordinatorOptions {
   crawler: Pick<CrawlerApi, 'vectorCount' | 'vectors' | 'newestVectors' | 'markSemanticDup'>;
   emit: Emit;                 // broadcast: neurons, ink
+  /** SEPIA gradient jobs (optional: without it neurons only get dedupe jobs). */
+  trainer?: Pick<TrainerApi, 'issueTrainJob' | 'submitTrainResult' | 'trainStats'>;
 }
 
 /** Opaque per-connection handle; index.ts creates one per websocket. */
@@ -94,7 +118,7 @@ export interface NeuronConn {
 }
 
 export interface CoordinatorApi {
-  handle(conn: NeuronConn, msg: ClientMsg): void;   // neuron.register / job.request / job.result / neuron.leave
+  handle(conn: NeuronConn, msg: ClientMsg): void;   // neuron.register / job.request / job.result / train.result / neuron.leave
   disconnect(conn: NeuronConn): void;
   neurons(): NeuronInfo[];
   stats(): Pick<Stats, 'neurons' | 'gflops' | 'jobsDone' | 'jobsVerified' | 'inkIssued'>;
@@ -137,4 +161,4 @@ export interface PayoutLedger {
   isVerified(wallet: string): boolean;
 }
 
-export type { SimJob, SimResult }
+export type { SimJob, SimResult, TrainJob }

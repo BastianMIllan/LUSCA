@@ -23,8 +23,8 @@ import { createReadStream, promises as fsp } from 'node:fs'
 import * as path from 'node:path'
 import { createInterface } from 'node:readline'
 import { performance } from 'node:perf_hooks'
-import type { LossPoint, ModelInfo } from '../../shared/protocol.ts'
-import type { TrainerApi, TrainerOptions } from '../contracts.ts'
+import type { LossPoint, ModelInfo, TrainJob } from '../../shared/protocol.ts'
+import type { TrainerApi, TrainerOptions, TrainStats } from '../contracts.ts'
 import { CTX, EMB, HIDDEN, VOCAB_SIZE, SepiaModel, generateText, mulberry32, paramCount } from './model.mjs'
 
 const NAME = 'SEPIA-0'
@@ -53,6 +53,10 @@ const SNAPSHOT_TIMEOUT_MS = 15_000
 const STOP_TIMEOUT_MS = 10_000
 const MAX_GEN_CHARS = 600
 const MAX_PROMPT_CHARS = 400
+const TRAIN_ISSUE_TIMEOUT_MS = 10_000
+// A forced full audit can wait for CPU budget behind other audits; keep this generous.
+const TRAIN_SUBMIT_TIMEOUT_MS = 300_000
+const TRAIN_STATS_FRESH_MS = 15_000
 const RETRYABLE_FS = new Set(['EPERM', 'EBUSY', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE'])
 
 interface Snapshot {
@@ -61,6 +65,25 @@ interface Snapshot {
   params: Float32Array
   m: Float32Array
   v: Float32Array
+  /** GPU-pipeline counters (worker.mjs persistedTrain()); absent in pre-GPU checkpoints. */
+  train?: unknown
+}
+
+type TrainVerdict = Awaited<ReturnType<TrainerApi['submitTrainResult']>>
+
+/** Worker trainStats(): the ModelInfo counters plus pipeline diagnostics. */
+interface WorkerTrainStats extends TrainStats {
+  rejected?: number
+  stale?: number
+  issued?: number
+  pendingJobs?: number
+  auditQueue?: number
+  auditBudgetMs?: number
+  auditMsPerRow?: number | null
+  snapshots?: number
+  snapshotMB?: number
+  samplesSeen?: number
+  gpuEnabled?: boolean
 }
 
 interface Sample {
@@ -159,6 +182,8 @@ interface CkptHeader {
   historyCount: number
   samples: Sample[]
   savedAt: number
+  /** GPU-pipeline counters; optional so version-1 checkpoints without it still load. */
+  train?: unknown
 }
 
 function encodeCheckpoint(snap: Snapshot, history: LossPoint[], samples: Sample[]): Buffer {
@@ -176,6 +201,7 @@ function encodeCheckpoint(snap: Snapshot, history: LossPoint[], samples: Sample[
     historyCount: hist.length,
     samples: samples.filter((s) => s.step <= snap.step).slice(0, MAX_SAMPLES),
     savedAt: Date.now(),
+    train: snap.train,
   }
   const hj = Buffer.from(JSON.stringify(header), 'utf8')
   const pre = 8 + 4 + hj.length
@@ -244,7 +270,8 @@ function decodeCheckpoint(buf: Buffer): { snap: Snapshot; history: LossPoint[]; 
     ? header.samples.filter((s): s is Sample => isObj(s) && typeof s.step === 'number' && typeof s.text === 'string').slice(0, MAX_SAMPLES)
     : []
   const step = Math.max(0, Math.floor(num(header.step)))
-  return { snap: { step, adamT: Math.max(0, Math.floor(num(header.adamT, step))), params, m, v }, history, samples }
+  const train = isObj(header.train) ? header.train : undefined
+  return { snap: { step, adamT: Math.max(0, Math.floor(num(header.adamT, step))), params, m, v, train }, history, samples }
 }
 
 // ─── Trainer ────────────────────────────────────────────────────────────────
@@ -272,6 +299,9 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
   let sps = 0
   let lastLossAt = 0
   let dsCache: { len: number; step: number; out: LossPoint[] } | null = null
+  let tstats: WorkerTrainStats = { version: 0, gpuSteps: 0, serverSteps: 0, gpuSamples: 0, contributors24h: 0, audits: { ok: 0, failed: 0 }, gpuStepsPerMin: 0 }
+  let tstatsAt = 0
+  let gpuEnabled = false
 
   // Worker lifecycle.
   let worker: Worker | null = null
@@ -310,7 +340,12 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
     }
   }
 
-  function request(op: 'gen' | 'snapshot' | 'stop', payload: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+  function request(
+    op: 'gen' | 'snapshot' | 'stop' | 'train.issue' | 'train.submit' | 'train.stats',
+    payload: Record<string, unknown>,
+    timeoutMs: number,
+    transfer: ArrayBuffer[] = [],
+  ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const w = worker
       if (!w || !ready) {
@@ -324,7 +359,7 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
       }, timeoutMs) // deliberately ref'd: an awaited request keeps the process alive until it settles
       reqs.set(id, { resolve, reject, timer })
       try {
-        w.postMessage({ ...payload, type: 'req', id, op })
+        w.postMessage({ ...payload, type: 'req', id, op }, transfer)
       } catch (e) {
         clearTimeout(timer)
         reqs.delete(id)
@@ -420,6 +455,22 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
 
   // ── worker messages ──
 
+  function takeTrainStats(x: unknown) {
+    if (!isObj(x)) return
+    const a = isObj(x.audits) ? x.audits : {}
+    tstats = {
+      ...(x as Partial<WorkerTrainStats>),
+      version: num(x.version, step),
+      gpuSteps: num(x.gpuSteps),
+      serverSteps: num(x.serverSteps),
+      gpuSamples: num(x.gpuSamples),
+      contributors24h: num(x.contributors24h),
+      audits: { ok: num(a.ok), failed: num(a.failed) },
+      gpuStepsPerMin: num(x.gpuStepsPerMin),
+    }
+    tstatsAt = Date.now()
+  }
+
   function onWorkerMessage(msg: unknown) {
     if (!isObj(msg)) return
     switch (msg.type) {
@@ -427,6 +478,8 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
         ready = true
         spawnedAt = Date.now()
         step = Math.max(step, num(msg.step))
+        gpuEnabled = msg.gpu === true
+        if (!gpuEnabled) warn('GPU training jobs disabled (shared/sepia unavailable in the worker)')
         log(msg.restored ? `worker ready — resumed at step ${num(msg.step)}` : 'worker ready — fresh weights')
         flushFeeds()
         const gen = bootGen
@@ -455,12 +508,16 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
         if (point.val !== null) lastVal = point.val
         sps = num(msg.stepsPerSec)
         corpusChars = num(msg.corpusChars, corpusChars)
+        takeTrainStats(msg.train)
         lastLossAt = Date.now()
         history.push(point)
         if (history.length > MAX_HISTORY) history = compactHistory(history)
         emit({ t: 'loss', point, model: info() })
         break
       }
+      case 'train':
+        takeTrainStats(msg.train)
+        break
       case 'sample': {
         if (typeof msg.text !== 'string') break
         const s: Sample = { step: num(msg.step), text: msg.text }
@@ -528,7 +585,7 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
     let ckpt: Snapshot | undefined
     const transfer: ArrayBuffer[] = []
     if (lastSnap) {
-      ckpt = { step: lastSnap.step, adamT: lastSnap.adamT, params: lastSnap.params.slice(), m: lastSnap.m.slice(), v: lastSnap.v.slice() }
+      ckpt = { step: lastSnap.step, adamT: lastSnap.adamT, params: lastSnap.params.slice(), m: lastSnap.m.slice(), v: lastSnap.v.slice(), train: lastSnap.train }
       transfer.push(ckpt.params.buffer as ArrayBuffer, ckpt.m.buffer as ArrayBuffer, ckpt.v.buffer as ArrayBuffer)
     }
     try {
@@ -730,6 +787,19 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
 
   // ── public API ──
 
+  function trainStats(): TrainStats {
+    const fresh = Date.now() - tstatsAt < TRAIN_STATS_FRESH_MS
+    return {
+      version: Math.max(step, tstats.version),
+      gpuSteps: tstats.gpuSteps,
+      serverSteps: tstats.serverSteps,
+      gpuSamples: tstats.gpuSamples,
+      contributors24h: tstats.contributors24h,
+      audits: { ok: tstats.audits.ok, failed: tstats.audits.failed },
+      gpuStepsPerMin: fresh && worker && ready ? tstats.gpuStepsPerMin : 0,
+    }
+  }
+
   function info(): ModelInfo {
     return {
       name: NAME,
@@ -741,7 +811,12 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
       val: lastVal,
       corpusChars,
       stepsPerSec: Date.now() - lastLossAt < 15_000 ? Math.round(sps * 10) / 10 : 0,
+      ...trainStats(),
     }
+  }
+
+  function isVerdict(x: unknown): x is TrainVerdict {
+    return isObj(x) && typeof x.verdict === 'string' && typeof x.reason === 'string' && typeof x.flops === 'number' && typeof x.audited === 'boolean'
   }
 
   const api: TrainerApi = {
@@ -816,6 +891,44 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
     },
 
     info,
+
+    async issueTrainJob(req) {
+      if (!worker || !ready || !gpuEnabled || stopping) return null
+      try {
+        const job = await request(
+          'train.issue',
+          { neuronKey: String(req?.neuronKey ?? ''), batch: num(req?.batch, 128), haveVersion: typeof req?.haveVersion === 'number' ? req.haveVersion : null },
+          TRAIN_ISSUE_TIMEOUT_MS,
+        )
+        return isObj(job) && job.kind === 'train' ? (job as unknown as TrainJob) : null
+      } catch (e) {
+        warn(`train job issue failed: ${errMsg(e)}`)
+        return null
+      }
+    },
+
+    async submitTrainResult(req) {
+      // Worker unavailable (restart) or an internal error: never the neuron's fault, so no INK and no strike.
+      if (!worker || !ready) return { verdict: 'stale', reason: 'trainer restarting', flops: 0, audited: false }
+      const g = req?.grad
+      if (!(g instanceof Uint8Array)) return { verdict: 'rejected', reason: 'missing gradient', flops: 0, audited: false }
+      const grad = g.slice() // the transfer must never detach the caller's buffer
+      try {
+        const v = await request(
+          'train.submit',
+          { neuronKey: String(req.neuronKey ?? ''), jobId: String(req.jobId ?? ''), grad, loss: Number(req.loss), forceAudit: req.forceAudit === true },
+          TRAIN_SUBMIT_TIMEOUT_MS,
+          [grad.buffer as ArrayBuffer],
+        )
+        if (!isVerdict(v)) throw new Error('malformed verdict')
+        return v
+      } catch (e) {
+        warn(`train result check failed: ${errMsg(e)}`)
+        return { verdict: 'stale', reason: `trainer error: ${errMsg(e)}`, flops: 0, audited: false }
+      }
+    },
+
+    trainStats,
 
     lossHistory() {
       const last = history.length ? history[history.length - 1].step : -1

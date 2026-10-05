@@ -50,6 +50,25 @@ export const CRAWL = {
   lexiconEntries: 926,
 } as const
 
+/** GPU training jobs — shared/sepia (trainFlops), server/trainer, server/neurons/coordinator.ts.
+ *  Batch per zone and the audit policy are the fixed protocol contract. */
+export const TRAIN = {
+  batch: { EPI: 256, MESO: 512, BATHY: 1024, ABYSSO: 2048, HADAL: 4096 } as Record<Zone, number>,
+  cpuBatch: 128,
+  firstAudits: 3,
+  auditP: 0.2,
+  maxStale: 64,
+  auditCosine: 0.99,
+} as const
+
+/** shared/sepia trainFlops(B): 6 · B · (ctx·emb·hidden + hidden·vocab), forward + backward. */
+export const trainFlops = (B: number) => 6 * B * (16 * 24 * 384 + 384 * 96)
+/** INK for one verified training job in a zone — same inkFor() as dedupe jobs. */
+export const trainInk = (zone: Zone) => {
+  const i = ZONES.findIndex((z) => z.zone === zone)
+  return Math.max(0.01, Math.round((trainFlops(TRAIN.batch[zone]) / 1e8) * (1 + 0.15 * i) * 100) / 100)
+}
+
 /** server/trainer/model.mjs + worker.mjs + trainer.ts */
 export const MODEL = {
   name: 'SEPIA-0',

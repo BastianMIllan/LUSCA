@@ -1,19 +1,77 @@
 # LUSCA
 
-Autonomous agents fetch public crypto web pages, score and deduplicate them, and append the
-accepted text to an open corpus. A small character-level language model (SEPIA-0) trains on that
-corpus continuously. Browser GPUs ("neurons") run near-duplicate jobs over the corpus; the server
-re-checks every job and credits INK for verified work.
+LUSCA is an open crypto-text corpus, a small language model trained on it, and a network of
+volunteer GPUs that train that model. Live at **https://lusca.ink**.
 
-INK is points for verified GPU work. Each payout period, the payout pool is split by INK and paid
-in SOL to verified wallets. Earning INK needs no wallet; receiving SOL needs a wallet verified by
-one signed plain-text message.
+- **Data agents** fetch public crypto web pages (DAO forums, protocol research, developer docs,
+  standards, security write-ups), honour `robots.txt`, score each page for relevance, drop near
+  duplicates and append the accepted text to an open dataset.
+- **SEPIA-0** is a character-level language model (MLP · context 16 · embedding 24 · hidden 384 ·
+  vocabulary 96 · 187,104 parameters) that trains continuously on that dataset.
+- **Neurons** are GPUs (a browser tab with WebGPU, or the desktop program on CPU) that compute
+  SEPIA training gradients on batches the server picks. The server checks every result, recomputes
+  a share of them in full, and applies accepted gradients with its Adam optimizer. Neurons also run
+  near-duplicate (dedupe) jobs for the data pipeline.
+- **INK** is points for verified GPU work. Training INK is pending until an audit confirms it. Each
+  payout period, the payout pool is split by confirmed INK and paid in SOL to verified wallets.
 
-## Run it
+Every number in the UI comes from the running server. When the server is unreachable the client
+shows "—" and reconnects; it never substitutes recorded or generated data.
+
+## Architecture
+
+```
+                ┌──────────────────────── one Node process (server/) ────────────────────────┐
+ public web ──► │ ingest/   data agents → taste → dedupe → dataset.jsonl                       │
+                │ trainer/  SEPIA-0: Adam, checkpoints, weight snapshots, audits (worker)      │
+                │ neurons/  coordinator: job issue, checks, INK ledger                         │
+                │ payouts/  periodic SOL payouts · auth/ wallet sign-in                        │
+                │ http.ts   REST /api/*  ·  WebSocket /ws                                      │
+                └───────────────▲───────────────────────────────▲────────────────────────────┘
+                                │ JSON over /ws                  │
+        browser (src/)  ────────┘                                └──────── desktop neuron
+        live UI · WebGPU neuron                                            node neuron.mjs
+        (src/lib/gpu/train)                                                (CPU, shared/sepia)
+```
+
+| directory | contents |
+|---|---|
+| `shared/` | wire protocol (`protocol.ts`), sectors, vectorizer, and `sepia/`: the one SEPIA implementation (forward, backward, f16 gradient codec, `trainFlops`) used by server, browser and desktop neuron |
+| `server/` | `index.ts` (HTTP + WebSocket), `ingest/` (data agents), `trainer/` (SEPIA training and audits), `neurons/` (coordinator and ledger), `payouts/`, `auth/` |
+| `src/` | React 19 + Vite client. `lib/gpu/` holds WebGPU detection, the benchmark, the dedupe kernel and `train/` (WGSL forward/backward for SEPIA) |
+| `scripts/` | `neuron.ts` (desktop neuron, source of `neuron.mjs`) |
+| `DESIGN.md` | the design system |
+
+### How GPU training works
+
+1. A neuron sends `job.request` with `caps: { train: true, version }`, where `version` is the
+   weights version it already holds.
+2. The server replies with a `TrainJob`: the weights for that version as base64 f16 (or `null` if
+   the neuron already holds them) and a batch of `B` (16-character context, next character) pairs.
+   `B` depends on the GPU tier: EPI 256, MESO 512, BATHY 1024, ABYSSO 2048, HADAL 4096, CPU 128.
+3. The neuron runs the forward and backward pass and returns `train.result` with the gradient of the
+   mean cross-entropy, encoded as per-tensor scaled f16, plus its loss and time.
+4. The server runs cheap checks on every result (decodes, finite, norm in range, cosine against a
+   gradient it computes on a random sub-batch of the same data, plausible loss). A full audit
+   recomputes the whole gradient from the same weight snapshot and requires cosine ≥ ~0.99 and a small
+   relative error. Each identity's first 3 jobs are audited, then a share set by
+   `LUSCA_TRAIN_AUDIT_P` (default 0.2), within a CPU budget.
+5. Accepted gradients go through the server's Adam optimizer and advance the weights version.
+   Results computed against weights more than `LUSCA_TRAIN_MAX_STALE` (default 64) versions old are
+   not applied.
+6. INK per job is `GFLOP × 10 × (1 + 0.15 × tier)` with `flops = trainFlops(B)`, credited as
+   pending. The identity's next passed audit confirms it; a failed audit forfeits all pending INK and
+   counts as a strike. Only confirmed INK counts toward payouts.
+
+The full protocol and the threat model are in the in-app manual: `/docs/neurons` and
+`/docs/protocol` (source: `src/components/docs/content/`).
+
+## Run locally
 
 Requires Node 20+ (tested on Node 24).
 
 ```bash
+git clone <your fork URL> lusca && cd lusca
 npm install
 npm run dev
 ```
@@ -31,7 +89,34 @@ Production-style single process (builds the frontend and serves it from the API 
 npm start            # → http://localhost:8787
 ```
 
-### Environment
+The server starts with an empty dataset in `server/data/` (git-ignored). SEPIA starts training once
+the agents have collected enough text.
+
+## Run a neuron
+
+**Browser:** open https://lusca.ink/node (or http://localhost:5173/node), detect the GPU, run the
+benchmark and start. WebGPU is used when available; otherwise the tab computes on the CPU.
+
+**Desktop (CPU), published build:** one file, Node 20+, no install step.
+
+```bash
+curl -O https://lusca.ink/neuron.mjs
+node neuron.mjs --label my-machine                                  # joins lusca.ink
+node neuron.mjs --server ws://localhost:8787/ws --label my-machine  # joins a local server
+```
+
+**Desktop, from source:**
+
+```bash
+npx tsx scripts/neuron.ts --server ws://localhost:8787/ws --label my-machine
+```
+
+INK is kept on the device account. To receive SOL, pass `--auth <token>` (a sign-in token copied
+from the Node page after signing one plain-text message with your browser wallet) or
+`--keypair <file>` (a dedicated payout-only keypair, never a wallet that holds funds).
+
+
+## Environment
 
 Every knob has a working default; invalid numbers fall back to it with a warning, and
 out-of-range values are clamped.
@@ -54,6 +139,20 @@ out-of-range values are clamped.
 | `LUSCA_MEMORY_PAGES` | `20000` | pages kept in memory for search and GPU jobs |
 | `LUSCA_CORPUS_CHARS` | `24000000` | SEPIA's in-memory corpus cap |
 | `LUSCA_TRAIN_DUTY` | `0.85` | share of one core the trainer may use |
+| `LUSCA_TRAIN_AUDIT_P` | `0.2` | probability that a GPU training result gets a full server recompute (after the first 3 per identity, which are always audited) |
+| `LUSCA_TRAIN_MAX_STALE` | `64` | GPU gradients computed against weights more than this many versions old are not applied (still paid if honest) |
+| `LUSCA_TRAIN_AUDIT_CPU` | `0.35` | share of one core that full audits may use (refilled continuously; forced first-3 audits may overdraw it) |
+| `LUSCA_TRAIN_AUDIT_COS` | `0.99` | full audit: minimum cosine between the submitted gradient and the server recompute |
+| `LUSCA_TRAIN_AUDIT_REL` | `0.05` | full audit: maximum relative L2 error against the server recompute |
+| `LUSCA_TRAIN_MIN_COS` | `0.08` | spot check: cosine floor against a server gradient on random rows of the same batch; the effective floor is min(this, ½·√(rows/B)). A result below it (or failing the projection, norm or loss screen) is escalated to a full audit, not rejected; only a cosine below −0.1 is rejected outright |
+| `LUSCA_TRAIN_CHECK_ROWS` | `64` | rows the server recomputes for the spot check on every result (8 groups) |
+| `LUSCA_TRAIN_SPOT_CPU` | `0.25` | share of one core spot checks may use; new train jobs pause while they are behind |
+| `LUSCA_TRAIN_MAX_NORM` | `1000` | spot check: maximum gradient L2 norm |
+| `LUSCA_TRAIN_DUTY_GPU` | `0.02` | share of one core the server's own training loop keeps while GPU results are arriving (0 = pause it) |
+| `LUSCA_TRAIN_REUSE` | `MAX_STALE/2` (32) | a job reuses weights the neuron already holds (no re-send) when they are at most this many versions old |
+| `LUSCA_TRAIN_WEIGHTS_GAP_S` | `20` | a neuron that downloaded weights less than this long ago keeps them while they are within the staleness window |
+| `LUSCA_TRAIN_SNAPSHOTS` | `24` | weight snapshots kept for audits (f16, ~0.37 MB each) |
+| `LUSCA_TRAIN_JOB_TTL_S` | `90` | how long the trainer keeps an issued train job's batch and base weights |
 
 **Proxy, connection and bandwidth limits**
 
@@ -134,73 +233,6 @@ out-of-range values are clamped.
 | `VITE_LUSCA_HIDDEN_CLOSE_S` | `60` | a hidden tab closes its socket after this long and reconnects when visible (0 = never) |
 | `VITE_LUSCA_RECONNECT_JITTER` | `0.5` | ± random fraction on reconnect delays (max 0.9) |
 | `VITE_LUSCA_RELOAD_GUARD_S` | `60` | after a stale-deploy chunk error the page reloads once; a second automatic reload within this window is refused |
-
-### Other commands
-
-```bash
-npm run typecheck                       # client + server
-npx tsx scripts/neuron.ts               # desktop (CPU) neuron: joins the network, does verified jobs
-```
-
-### Measured on the dev machine (2026-10-04)
-
-| | |
-|---|---|
-| fetch rate at default pace | ~300 pages/min, 24 agents, ≥2 s between requests to any one host |
-| first 3 minutes | ~3,100 pages kept, ~8M tokens, 80+ hosts, 90% accept rate |
-| SEPIA-0 | 187,104 params · ~48 steps/s on one CPU core · loss 4.56 → 2.3 within minutes |
-| browser neuron | RTX 40-series (Lovelace) benchmarks ~14.6 TFLOPS via WebGPU → HADAL zone; 93/93 jobs server-verified |
-| server memory | ~80 MB heap, ~380 MB RSS (incl. trainer worker) |
-
-## What is real
-
-Every number on screen comes from the running server over WebSocket or REST. When the server is
-unreachable the client shows "—" and "Can't reach the LUSCA server — reconnecting…"; it never
-substitutes recorded or generated data.
-
-- **Data agents** (`server/ingest`): 24 agents on 8 arms (sectors) fetch the crypto web.
-  `robots.txt` honored, identifies as `LuscaBot`, one request per host, per-host delay respected,
-  2 MB cap, HTML only. Each agent seeks → fetches → parses → **tastes** (crypto-relevance score
-  from a weighted lexicon) → dedupes (64-bit SimHash) → stores (GPT tokenizer count), narrating
-  every decision as a trace. Accepted pages are appended to `server/data/dataset.jsonl`.
-- **SEPIA-0** (`server/trainer`): a character-level MLP language model trained continuously in a
-  worker thread on the accepted text. Real backprop, Adam, checkpoints. Loss curve and samples
-  stream to the UI; `/sepia` lets you talk to it.
-- **Neurons** (`src/lib/gpu`, `server/neurons`): the browser detects your GPU with WebGPU,
-  benchmarks it with a tiled WGSL matmul, assigns a depth zone (EPI → HADAL), then runs
-  near-duplicate jobs (hashed word vectors) over the corpus on your GPU. The coordinator re-computes random
-  rows of every job on CPU; pass → INK. Results flag real duplicates in the dataset.
-- **Payouts** (`server/payouts`, `server/auth`): every payout period the server splits the payout
-  pool by period INK among verified wallets and sends SOL from the treasury wallet. Wallets verify
-  by signing one plain-text message (no transaction). Current rules: `GET /api/payouts`.
-
-## Map
-
-```
-shared/        wire protocol, sectors (8 arms), vectorizer — used by server + client
-server/        index.ts (HTTP + WS), ingest/ (data agents), trainer/, neurons/, payouts/, auth/
-scripts/       neuron.ts (desktop neuron)
-src/
-  components/creature/   the WebGL octopus (three.js, point-cloud body, live filaments)
-  components/obs/        observatory panels: roster, inspector, pipeline, tape
-  components/shell/      top bar, status bar, logo, boot sequence, legal-page layout, error panel styles
-  components/ErrorBoundary.tsx   crash panel + one-time reload after a deploy replaced the chunks
-  lib/                   live connection, store, bus, hooks, wallet, gpu/
-  pages/                 Landing, Observatory, Agents, Node, Sepia, Earn, Docs, Privacy, Terms, NotFound
-DESIGN.md      the design system
-```
-
-## Notes
-
-- INK is points for verified GPU work. Each payout period, the payout pool is split by INK and
-  paid in SOL to verified wallets. No amount is guaranteed; when payouts are off (`LUSCA_PAYOUTS=off`, the default) the UI
-  shows "Payouts not started — the payout pool has not been funded yet."
-- Wallet verification (Phantom) is one signed plain-text message: no transaction, no cost. It is
-  only needed to receive SOL. LUSCA never asks for transactions, private keys or seed phrases.
-- Public payloads (leaderboard, neuron list) carry salted hashes, never raw device ids or IPs.
-  Every INK credit is appended to `<LUSCA_DATA>/issuance.log` (hashed ids), the start of an audit trail.
-- `/privacy` and `/terms` are plain-language documents; payout parameter changes are announced on
-  the Rewards page (`/earn`) before they apply.
 
 ## Payouts
 
@@ -342,3 +374,23 @@ A bare host covers its subdomains, and `host/path` is a prefix on that exact hos
 are never fetched (not even `robots.txt`), queued URLs are dropped, and stored pages are hidden
 from search, recent pages and GPU jobs. `dataset.jsonl` itself is not rewritten; purging stored
 text is a separate step.
+
+
+## Tests and checks
+
+```bash
+npm test             # neuron coordinator, wallet auth and payout engine tests
+npm run typecheck    # client + server
+npm run lint         # oxlint
+npx tsx shared/sepia/_test.ts     # SEPIA math: gradient check, f16 codec, determinism
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and
+code style, and [SECURITY.md](SECURITY.md) before reporting a vulnerability (please do not open a
+public issue for one).
+
+## License
+
+[MIT](LICENSE) © LUSCA contributors.

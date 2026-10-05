@@ -184,7 +184,7 @@ export function startLive() {
 
 export function send(msg: ClientMsg): boolean {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    if (msg.t === 'job.request' || msg.t === 'job.result') lastJobAt = performance.now()
+    if (msg.t === 'job.request' || msg.t === 'job.result' || msg.t === 'train.result') lastJobAt = performance.now()
     ws.send(JSON.stringify(msg))
     return true
   }

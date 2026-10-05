@@ -86,7 +86,7 @@ function logTone(line: string): string {
   if (/fail|error|rejected|lost|crash|refused|timed out/i.test(line)) return 'lg-err'
   if (/near-duplicate/i.test(line)) return 'lg-hot'
   if (/verified \+|\+\d.*INK/.test(line)) return 'lg-ok'
-  if (/^(neuron|registered|coordinator|benchmark|detected|paused|resumed|tab |waiting|can't reach|lusca server|ink now goes|linked)/i.test(line)) return 'lg-sys'
+  if (/^(neuron|registered|coordinator|benchmark|detected|paused|resumed|tab |waiting|can't reach|lusca server|ink now goes|linked|sepia|self-test|switching)/i.test(line)) return 'lg-sys'
   return ''
 }
 
@@ -112,6 +112,8 @@ export function DiveStage({ state }: { state: StageState }) {
   const failed = useNeuron((s) => s.failed)
   const flops = useNeuron((s) => s.flops)
   const lastJob = useNeuron((s) => s.lastJob)
+  const lastTrain = useNeuron((s) => s.lastTrain)
+  const trainBackend = useNeuron((s) => s.trainBackend)
   const history = useNeuron((s) => s.history)
   const log = useNeuron((s) => s.log)
   const keys = useMemo(() => logKeys(log), [log])
@@ -146,21 +148,21 @@ export function DiveStage({ state }: { state: StageState }) {
             <span>
               <span className="hot">A</span>&nbsp;&nbsp;<b>How a job works</b>
             </span>
-            <span className="nd-meta">{backend === 'cpu' ? 'cpu path' : 'webgpu'}</span>
+            <span className="nd-meta">{(trainBackend ?? backend) === 'cpu' ? 'cpu path' : 'webgpu'}</span>
           </div>
           <div className="dc-body">
             <ol className="dc-how">
               <li>
                 <span className="mono">1</span>
-                <span>LUSCA sends a batch of newly collected pages, plus pages it already kept.</span>
+                <span>LUSCA sends the current SEPIA weights and a batch of 16-character windows from its corpus, each with the character that follows it.</span>
               </li>
               <li>
                 <span className="mono">2</span>
-                <span>Your GPU finds each new page’s closest match, so duplicates can be dropped.</span>
+                <span>Your GPU runs the forward and backward pass and returns the gradient of the loss for every one of SEPIA’s 187,104 parameters.</span>
               </li>
               <li>
                 <span className="mono">3</span>
-                <span>The server re-checks 4 random rows. If they match, the job is verified and you earn INK.</span>
+                <span>The server checks every gradient against its own computation on part of the batch, fully re-computes a share of them, and applies verified gradients to SEPIA with its Adam optimizer. Between jobs your GPU also runs near-duplicate checks on new pages.</span>
               </li>
             </ol>
             <div className="nd-actions dc-btns">
@@ -241,13 +243,13 @@ export function DiveStage({ state }: { state: StageState }) {
             </div>
             <div className="dt">
               <div className="label">last job speed</div>
-              <div className="dt-v num">{lastJob ? fmtG(lastJob.gflopsEff) : '—'}</div>
-              <div className="dt-sub mono">{lastJob ? 'GFLOPS, effective' : ''}</div>
+              <div className="dt-v num">{lastTrain && Number.isFinite(lastTrain.gflopsEff) ? fmtG(lastTrain.gflopsEff) : lastJob ? fmtG(lastJob.gflopsEff) : '—'}</div>
+              <div className="dt-sub mono">{lastTrain || lastJob ? 'GFLOPS, effective' : ''}</div>
             </div>
             <div className="dt">
               <div className="label">last job size</div>
-              <div className="dt-v num dt-sm">{lastJob ? `${lastJob.rows}×${lastJob.cols}×${lastJob.dim}` : '—'}</div>
-              <div className="dt-sub mono">{lastJob ? `${lastJob.ms.toFixed(lastJob.ms < 10 ? 1 : 0)} ms` : ''}</div>
+              <div className="dt-v num dt-sm">{lastTrain ? `B=${lastTrain.batch.toLocaleString('en-US')}` : lastJob ? `${lastJob.rows}×${lastJob.cols}×${lastJob.dim}` : '—'}</div>
+              <div className="dt-sub mono">{lastTrain ? `v${lastTrain.version} · loss ${lastTrain.loss.toFixed(3)} · ${lastTrain.ms.toFixed(lastTrain.ms < 10 ? 1 : 0)} ms` : lastJob ? `${lastJob.ms.toFixed(lastJob.ms < 10 ? 1 : 0)} ms` : ''}</div>
             </div>
           </div>
           <Throughput history={history} bench={bench?.gflops ?? 0} />

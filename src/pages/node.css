@@ -2817,3 +2817,36 @@
     font-size: var(--t-lg);
   }
 }
+
+/* SEPIA training block (Your earnings) */
+.earn-train {
+  display: grid;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line-2);
+}
+.et-doing {
+  font-size: var(--t-sm);
+  line-height: 1.5;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.et-cpu {
+  color: var(--fg-2);
+}
+.et-rows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+.et-rows .ep-row {
+  min-width: 0;
+}
+.et-rows .et-err {
+  color: var(--err);
+}
+@media (max-width: 420px) {
+  .et-rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

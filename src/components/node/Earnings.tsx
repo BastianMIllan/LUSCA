@@ -230,10 +230,85 @@ function PayoutBlock() {
   )
 }
 
+/** What the GPU is doing for SEPIA right now, with this session's training counts and escrowed INK. Real values only. */
+function TrainingBlock({ live }: { live: boolean }) {
+  const task = useNeuron((s) => s.task)
+  const trainBackend = useNeuron((s) => s.trainBackend)
+  const trainNote = useNeuron((s) => s.trainNote)
+  const test = useNeuron((s) => s.trainSelfTest)
+  const trainJobs = useNeuron((s) => s.trainJobs)
+  const samples = useNeuron((s) => s.trainSamples)
+  const applied = useNeuron((s) => s.gradsApplied)
+  const stale = useNeuron((s) => s.gradsStale)
+  const last = useNeuron((s) => s.lastTrain)
+  const ink = useNeuron((s) => s.ink)
+  const pending = useNeuron((s) => s.inkPending)
+  const forfeited = useNeuron((s) => s.inkForfeited)
+
+  let doing: string
+  if (!live) doing = 'Not connected to the LUSCA server. No training work runs until it answers.'
+  else if (task === 'train' && last) doing = `Training SEPIA: computing gradients on batches of ${last.batch.toLocaleString('en-US')} 16-character windows.`
+  else if (task === 'train') doing = 'Training SEPIA: computing gradients on a batch of 16-character windows.'
+  else if (task === 'sim') doing = 'Running a near-duplicate check on newly collected pages (dedupe job).'
+  else if (last) doing = `Training SEPIA: computing gradients on batches of ${last.batch.toLocaleString('en-US')} 16-character windows. Waiting for the next batch.`
+  else if (trainBackend) doing = 'Waiting for the first training batch from the server.'
+  else doing = 'Checking the GPU trainer against the reference implementation before the first training batch.'
+
+  return (
+    <div className="earn-train" aria-labelledby="et-h">
+      <div className="ep-head mono">
+        <span id="et-h">SEPIA training</span>
+        <span className={`ep-mode ${trainBackend === 'webgpu' ? 'ep-mode-on' : ''}`}>
+          {trainBackend === 'webgpu' ? 'gpu · webgpu' : trainBackend === 'cpu' ? 'cpu path' : DASH}
+        </span>
+      </div>
+      <p className="et-doing" aria-live="polite">
+        {doing}
+      </p>
+      {trainBackend === 'cpu' && trainNote && <p className="ep-note et-cpu">Gradients are computed on the CPU because {trainNote}.</p>}
+      {trainBackend === 'webgpu' && test && (
+        <p className="ep-note ep-fine mono">
+          self-test vs CPU reference · cosine {test.cosine.toFixed(6)} · rel. error {test.relErr.toExponential(1)}
+        </p>
+      )}
+      <dl className="et-rows">
+        <div className="ep-row">
+          <dt className="label">training jobs</dt>
+          <dd className="ep-v num">{live ? fmtInt(trainJobs) : DASH}</dd>
+          <dd className="ep-sub mono">{live ? `${fmtInt(samples)} windows · this session` : DASH}</dd>
+        </div>
+        <div className="ep-row">
+          <dt className="label">gradients applied</dt>
+          <dd className="ep-v num">{live ? fmtInt(applied) : DASH}</dd>
+          <dd className="ep-sub mono">{live ? (stale > 0 ? `${fmtInt(stale)} verified, too old to apply` : 'merged into SEPIA by the server') : DASH}</dd>
+        </div>
+        <div className="ep-row">
+          <dt className="label">ink confirmed</dt>
+          <dd className="ep-v num">{live ? fmtInk(ink) : DASH}</dd>
+          <dd className="ep-sub mono">{live ? 'counts toward payouts' : DASH}</dd>
+        </div>
+        <div className="ep-row">
+          <dt className="label">ink pending audit</dt>
+          <dd className="ep-v num">{live ? fmtInk(pending) : DASH}</dd>
+          <dd className={`ep-sub mono ${forfeited > 0 ? 'et-err' : ''}`}>
+            {live ? (forfeited > 0 ? `${fmtInk(forfeited)} forfeited by a failed audit` : 'held until the next full audit passes') : DASH}
+          </dd>
+        </div>
+      </dl>
+      <p className="ep-note ep-fine">
+        Every gradient is checked against the server’s own computation on part of the batch, and some are fully recomputed (your first three, then a random
+        share). Training INK stays pending until your next full audit passes; a failed audit forfeits all pending INK. Only confirmed INK is paid.
+      </p>
+    </div>
+  )
+}
+
 /** Live "Your earnings" panel: the most important thing on the page once you start. */
 export function EarningsPanel() {
   const { phase, step } = usePhase()
   const ink = useNeuron((s) => s.ink)
+  const pending = useNeuron((s) => s.inkPending)
+  const lastTrain = useNeuron((s) => s.lastTrain)
   const verified = useNeuron((s) => s.verified)
   const failed = useNeuron((s) => s.failed)
   const zone = useNeuron((s) => s.zone)
@@ -285,7 +360,7 @@ export function EarningsPanel() {
           {live ? fmtInk(ink) : DASH}
           <span className="earn-ink-u">INK</span>
         </div>
-        <div className="earn-ink-sub mono">{live ? `verified by the LUSCA server · credited to ${creditedTo}` : srv === 'connecting' ? 'connecting to the LUSCA server…' : UNREACHABLE_TEXT}</div>
+        <div className="earn-ink-sub mono">{live ? `confirmed${pending > 0 ? ` · ${fmtInk(pending)} pending audit` : ''} · credited to ${creditedTo}` : srv === 'connecting' ? 'connecting to the LUSCA server…' : UNREACHABLE_TEXT}</div>
       </div>
 
       <div className="earn-msg" aria-live="polite">
@@ -319,7 +394,7 @@ export function EarningsPanel() {
         {phase === 'earning' && (
           <p className="earn-mode earn-mode-live">
             <span className="led on pulse" aria-hidden="true" />
-            Live. The server spot-checks every job before it credits INK.
+            Live. Your GPU computes SEPIA training gradients; the server checks every result before it credits INK.
           </p>
         )}
         {phase === 'waiting' && (
@@ -344,6 +419,8 @@ export function EarningsPanel() {
           </p>
         )}
       </div>
+
+      {(active || lastTrain) && <TrainingBlock live={live} />}
 
       <PayoutBlock />
 
@@ -384,10 +461,16 @@ export function EarningsPanel() {
         <div className="et">
           <dt className="label">last job</dt>
           <dd className="et-v num">
-            {lastJob ? fmtG(lastJob.gflopsEff) : DASH}
-            {lastJob && <span className="et-u">GFLOPS</span>}
+            {lastTrain && Number.isFinite(lastTrain.gflopsEff) ? fmtG(lastTrain.gflopsEff) : lastJob ? fmtG(lastJob.gflopsEff) : DASH}
+            {(lastTrain || lastJob) && <span className="et-u">GFLOPS</span>}
           </dd>
-          <dd className="et-sub mono">{lastJob ? `${lastJob.rows}×${lastJob.cols}×${lastJob.dim} · ${lastJob.ms.toFixed(lastJob.ms < 10 ? 1 : 0)} ms` : 'effective speed'}</dd>
+          <dd className="et-sub mono">
+            {lastTrain
+              ? `gradient · B=${lastTrain.batch} · ${lastTrain.ms.toFixed(lastTrain.ms < 10 ? 1 : 0)} ms`
+              : lastJob
+                ? `${lastJob.rows}×${lastJob.cols}×${lastJob.dim} · ${lastJob.ms.toFixed(lastJob.ms < 10 ? 1 : 0)} ms`
+                : 'effective speed'}
+          </dd>
         </div>
       </dl>
 

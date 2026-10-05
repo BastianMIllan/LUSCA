@@ -21,10 +21,10 @@ export function Roadmap() {
       rows: [
         ['params', model.params ? fmtInt(model.params) : '—'],
         ['data', 'every page the agents keep'],
-        ['compute', 'CPU · one worker on the LUSCA server'],
+        ['compute', 'GPU neurons compute gradients · server audits, applies Adam and trains on its CPU'],
         ['state', model.step ? `step ${fmtInt(model.step)} · loss ${fmtLoss(model.loss, 2)}` : 'waiting for corpus'],
       ],
-      body: 'Validates the full pipeline end to end: fetch → clean → train → sample, continuously and in public. Output quality is low by design at this size; the loss curve shows progress.',
+      body: 'Validates the full pipeline end to end: fetch → clean → train on volunteer GPUs → audit → sample, continuously and in public. Output quality is low by design at this size; the loss curve shows progress.',
     },
     {
       name: 'SEPIA-1',

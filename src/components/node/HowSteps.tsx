@@ -18,7 +18,7 @@ const LINES = [
   'Your browser reports which graphics card it can use. This runs locally; nothing is sent until jobs start.',
   'A real math workload is timed on your GPU to measure its speed.',
   'Your speed sets your tier. Deeper tier = bigger jobs + a bigger INK bonus.',
-  'Your GPU checks pages LUSCA collects. The server spot-checks 4 random rows of each result and credits INK.',
+  'Your GPU computes SEPIA training gradients on batches the server picks. The server checks each gradient, audits a share in full, applies them to the model and credits INK.',
 ]
 
 const IDS = ['detect', 'bench', 'zone', 'dive']

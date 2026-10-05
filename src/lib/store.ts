@@ -101,6 +101,7 @@ export const emptyStats: Stats = {
 
 export const emptyModel: ModelInfo = {
   name: 'SEPIA-0', params: 0, arch: '—', vocab: 0, step: 0, loss: 0, val: null, corpusChars: 0, stepsPerSec: 0,
+  version: 0, gpuSteps: 0, serverSteps: 0, gpuSamples: 0, contributors24h: 0, audits: { ok: 0, failed: 0 }, gpuStepsPerMin: 0,
 }
 
 function cap<T>(arr: T[], item: T, n: number): T[] {

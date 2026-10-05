@@ -27,21 +27,25 @@ export function Economics() {
         What earns INK
       </H3>
       <p>
-        Exactly one code path issues INK: a neuron job that passes the CPU spot-check (<Link to="/docs/neurons">08.4</Link>). One INK per 100 MFLOP of
-        verified work, +15% per depth zone, minimum 0.01 per verified job, zero for anything that fails. Earning INK needs no wallet and no account.
+        One code path issues INK: a neuron job that the server has checked (<Link to="/docs/neurons">08.3–08.5</Link>). Training jobs compute SEPIA-0
+        gradients on batches the server picks; their INK is credited as <i>pending</i> and becomes <i>confirmed</i> when that identity’s next full audit
+        (a server recompute of the gradient) passes, and a failed audit forfeits all of it. Dedupe jobs are confirmed when their CPU spot-check passes.
+        Both use one INK per 100 MFLOP of verified work, +15% per depth zone, minimum 0.01 per verified job, zero for anything that fails. Only
+        confirmed INK counts toward payouts. Earning INK needs no wallet and no account.
       </p>
       <Spec
         rows={[
           ['issued by', 'server/neurons/coordinator.ts', 'pass() → ledger account += inkFor(flops, zone)'],
           ['keyed by', 'verified wallet → device id → label', 'a wallet only with a valid session token (10.3)'],
-          ['period INK', 'periodInk per account', 'reset with carry-over when a payout period closes'],
+          ['pending INK', 'training INK awaiting an audit', 'confirmed by the next passed audit, forfeited by a failed one'],
+          ['period INK', 'periodInk per account · confirmed INK only', 'reset with carry-over when a payout period closes'],
           ['persisted', `ledger.json every ${NEURON.ledgerSaveS} s`, 'and on shutdown and at each period close'],
           ['visible at', 'GET /api/ledger', 'totals, top-100 leaderboard, or one account with ?wallet='],
         ]}
       />
       <Callout kind="honest">
         Spawning agents, flagging duplicates and other contribution types are described on the <Link to="/earn">Rewards</Link> page as design. The
-        current code credits INK only for verified neuron jobs.
+        current code credits INK only for checked neuron jobs: training and dedupe.
       </Callout>
 
       <H3 id="economics-payouts" n="10.2">

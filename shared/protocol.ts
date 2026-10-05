@@ -107,6 +107,20 @@ export interface ModelInfo {
   val: number | null;
   corpusChars: number;
   stepsPerSec: number;
+  /** Weights version: increments on every optimizer step (server CPU step or applied GPU gradient). */
+  version: number;
+  /** Optimizer steps applied from gradients computed by GPU neurons. */
+  gpuSteps: number;
+  /** Optimizer steps computed by the server's own CPU trainer. */
+  serverSteps: number;
+  /** Training samples (sequences) whose gradients came from GPU neurons. */
+  gpuSamples: number;
+  /** Distinct neuron identities that submitted an accepted gradient in the last 24 h. */
+  contributors24h: number;
+  /** Full server-side gradient audits of neuron results. */
+  audits: { ok: number; failed: number };
+  /** GPU gradient steps applied in the last minute. */
+  gpuStepsPerMin: number;
 }
 
 export interface Stats {
@@ -173,6 +187,33 @@ export interface SimResult {
   ms: number;            // kernel wall time
 }
 
+/**
+ * SEPIA training job: compute d(mean cross-entropy)/d(params) of SEPIA at weights `version`
+ * on the server-chosen batch (x: B×ctx context bytes, y: B next-char targets), using
+ * shared/sepia lossAndGrad. Weights are sent as base64 f16 (shared/sepia f32ToF16) only when
+ * the neuron does not already hold `version` (job.request caps.version).
+ */
+export interface TrainJob {
+  id: string;
+  kind: 'train';
+  version: number;
+  weights: string | null; // base64 f16 params for `version`; null = the client already holds that version
+  batch: number;          // B
+  ctx: number;
+  x: string;              // base64 Uint8Array B*ctx
+  y: string;              // base64 Uint8Array B
+  flops: number;          // trainFlops(B)
+  issuedAt: number;
+}
+
+export interface TrainResult {
+  id: string;
+  kind: 'train';
+  grad: string;           // base64 of shared/sepia encodeGrad(grad)
+  loss: number;           // mean cross-entropy of the batch at `version`
+  ms: number;             // compute wall time
+}
+
 export interface InkEvent {
   neuronId: string;
   jobId: string;
@@ -180,6 +221,14 @@ export interface InkEvent {
   verified: boolean;     // spot-check passed
   reason: string;
   ts: number;
+  /** Job type ('sim' when absent). */
+  kind?: 'sim' | 'train';
+  /**
+   * 'confirmed' = in the ledger (dedupe jobs, and train INK after a passed full audit);
+   * 'pending' = train INK held in escrow until the identity's next passed full audit;
+   * 'forfeited' = escrow INK cancelled by a failed audit. Absent = 'confirmed'.
+   */
+  status?: 'confirmed' | 'pending' | 'forfeited';
 }
 
 export interface Hello {
@@ -211,7 +260,7 @@ export type ServerMsg =
   | { t: 'loss'; point: LossPoint; model: ModelInfo }
   | { t: 'sample'; step: number; text: string }
   | { t: 'neurons'; neurons: NeuronInfo[] }
-  | { t: 'job'; job: SimJob }                       // sent only to the neuron it is assigned to
+  | { t: 'job'; job: SimJob | TrainJob }            // sent only to the neuron it is assigned to (discriminate on job.kind)
   | { t: 'ink'; event: InkEvent }                   // broadcast
   // reply to register; `auth`: 'verified' = INK goes to neuron.wallet, 'invalid' = the token was
   // rejected (expired / tampered) and INK stays on the device account, 'none' = no token sent
@@ -223,8 +272,11 @@ export type ClientMsg =
   // `auth`: session token from POST /api/auth/verify. Only a valid token links INK to a wallet
   // (NeuronInfo.wallet); a bare `wallet` field is ignored for payouts.
   | { t: 'neuron.register'; label: string; zone: Zone; gflops: number; kind: 'browser' | 'desktop'; wallet: string | null; adapter: Record<string, string>; auth?: string | null }
-  | { t: 'job.request' }
+  // caps.train: the neuron can compute SEPIA gradients; caps.version: weights version it holds (null = none);
+  // caps.cpu: gradients run on the CPU path (the server then sends the CPU batch size)
+  | { t: 'job.request'; caps?: { train?: boolean; version?: number | null; cpu?: boolean } }
   | { t: 'job.result'; result: SimResult }
+  | { t: 'train.result'; result: TrainResult }
   | { t: 'neuron.leave' }
   | { t: 'ping' };
 

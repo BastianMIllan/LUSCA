@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { ZONES } from '@shared/protocol'
 import { fmtInt } from '@/lib/format'
-import { NEURON, zoneJob } from '../facts'
+import { MODEL, NEURON, TRAIN, trainFlops, trainInk, zoneJob } from '../facts'
 import { C, Callout, Formula, H3, Src, Table } from '../ui'
 
 const STEPS: [string, string, string][] = [
@@ -27,19 +27,30 @@ const STEPS: [string, string, string][] = [
     'label, zone, gflops, kind, wallet and auth (optional; INK goes to the wallet only with a valid session token), adapter info including an anonymous persistent device id. The coordinator clamps gflops to 1–200,000, recomputes the zone itself and ignores the client’s claim, then answers neuron.ok.',
   ],
   [
-    'work',
+    'train',
+    'src/lib/gpu/train · shared/sepia',
+    'job.request with caps { train: true, version } → a TrainJob: the SEPIA-0 weights for one version (omitted when the neuron already holds it) and a batch of (context, next character) pairs the server picked. WebGPU kernels run the forward and backward pass and return the gradient of the mean cross-entropy as scaled f16 in train.result. Without WebGPU the same math runs on the CPU (shared/sepia lossAndGrad).',
+  ],
+  [
+    'dedupe',
     'src/lib/gpu/simkernel.ts',
     'job.request → job. One 256-invocation workgroup per row: the row is staged in workgroup memory, invocations stride over the columns computing dot products with vec4 loads, then a shared-memory tree reduction yields the argmax (lowest index on ties, like the CPU reference). Rows whose top-2 gap is below 1e-6 are re-scored on the CPU so indices match exactly. → job.result.',
   ],
-  ['verify', 'server/neurons/coordinator.ts', 'Shape check, then random rows recomputed on the CPU. Pass → INK. Fail → a strike.'],
+  [
+    'verify',
+    'server/neurons/coordinator.ts · server/trainer',
+    'Training: cheap checks on every gradient, a full server recompute on a share of jobs, accepted gradients applied with Adam; INK is pending until an audit confirms it. Dedupe: shape check, then random rows recomputed on the CPU. Pass → INK. Fail → a strike.',
+  ],
 ]
 
 export function Neurons() {
   return (
     <>
       <p className="dlead">
-        A neuron is a GPU — or a CPU, slowly — attached to the coordinator over the same WebSocket the Live page uses. It does one kind of work today:
-        blocks of cosine similarity for near-duplicate detection. The work is cheap to check, which is why it was chosen.
+        A neuron is a GPU — or a CPU, slowly — attached to the coordinator over the same WebSocket the Live page uses. It does two kinds of work.{' '}
+        <b>Training jobs</b> compute gradients for SEPIA-0 on batches the server picks; the server audits a share of them by recomputing them and
+        applies accepted gradients with its Adam optimizer. <b>Dedupe jobs</b> compute blocks of cosine similarity for near-duplicate detection and
+        remain as a second job type.
       </p>
 
       <H3 id="neurons-pipeline" n="8.1">
@@ -57,8 +68,9 @@ export function Neurons() {
         ))}
       </ol>
       <p>
-        Without WebGPU the neuron benchmarks a JavaScript matmul (N = 192, six runs) and does the same jobs on the CPU. It earns by the same formula;
-        it simply lands in EPI and finishes fewer jobs.
+        Without WebGPU the neuron benchmarks a JavaScript matmul (N = 192, six runs) and does the same jobs on the CPU, with a training batch of{' '}
+        {TRAIN.cpuBatch}. It earns by the same formula; it simply lands in EPI and finishes fewer jobs. The desktop neuron (<C>node neuron.mjs</C>) uses
+        the same CPU path.
       </p>
 
       <H3 id="neurons-zones" n="8.2">
@@ -73,7 +85,8 @@ export function Neurons() {
             <th className="r">min GFLOPS</th>
             <th>VRAM guidance</th>
             <th className="r">ink bonus</th>
-            <th className="r">rows × cols</th>
+            <th className="r">train batch</th>
+            <th className="r">dedupe rows × cols</th>
             <th className="r">FLOPs / job</th>
             <th className="r">INK / job</th>
           </tr>
@@ -89,6 +102,7 @@ export function Neurons() {
                 <td className="r num">{fmtInt(z.minGflops)}</td>
                 <td className="mono small">{z.vram}</td>
                 <td className="r num">×{z.bonus.toFixed(2)}</td>
+                <td className="r num">{fmtInt(TRAIN.batch[z.zone])}</td>
                 <td className="r num">
                   {j.rows} × {fmtInt(j.cols)}
                 </td>
@@ -100,9 +114,12 @@ export function Neurons() {
         </tbody>
       </Table>
       <p>
-        Every job is <C>{'rows × cols × 256'}</C>: rows double and columns double per zone, so FLOPs grow 4× per zone. Sizes shrink while the corpus is
-        small (rows ≤ half the vectors in memory, columns ≤ all of them, minus the row pages). VRAM guidance is advice for the larger training work on the
-        roadmap; today’s largest job (HADAL) is 8.65 MB of float32 vectors, about 11.5 MB as base64 on the wire.
+        A training job’s batch doubles per zone, from {fmtInt(TRAIN.batch.EPI)} pairs in EPI to {fmtInt(TRAIN.batch.HADAL)} in HADAL ({TRAIN.cpuBatch}{' '}
+        on the CPU path); its FLOPs are <C>trainFlops(B) = 6 · B · (ctx · emb · hidden + hidden · vocab)</C> = {fmtInt(trainFlops(1))} · B, forward plus
+        backward. A BATHY training job is {fmtInt(trainFlops(TRAIN.batch.BATHY))} FLOPs → <b>{trainInk('BATHY').toFixed(2)} INK</b> once confirmed. The FLOPs and INK columns describe dedupe jobs. Every dedupe job is{' '}
+        <C>{'rows × cols × 256'}</C>: rows double and columns double per zone, so FLOPs grow 4× per zone. Sizes shrink while the corpus is small (rows
+        ≤ half the vectors in memory, columns ≤ all of them, minus the row pages). The largest dedupe job (HADAL) is 8.65 MB of float32 vectors, about
+        11.5 MB as base64 on the wire. VRAM guidance is advice for the larger models on the roadmap; SEPIA-0 fits in any zone.
       </p>
       <Callout kind="note" title="what depth buys you">
         Two things scale with depth, both enforced by the coordinator: the job size (4× FLOPs per zone) and the INK bonus per verified GFLOP
@@ -111,8 +128,83 @@ export function Neurons() {
         browser GPU clears easily and the JavaScript CPU path does not. So claiming a GPU you do not have does not pay.
       </Callout>
 
-      <H3 id="neurons-verify" n="8.3">
-        Spot-check verification
+      <H3 id="neurons-train" n="8.3">
+        Training jobs
+      </H3>
+      <p>
+        A training job asks a neuron for one gradient of SEPIA-0’s loss. The server samples <i>B</i> (context, next character) pairs from the training
+        split, sends them with the weights version they must be computed against, and the neuron returns d(mean cross-entropy)/d(params) for all{' '}
+        {fmtInt(MODEL.params)} parameters. Weights travel as f16 ({fmtInt(MODEL.params * 2)} bytes before base64) and only when the neuron does not
+        already hold that version.
+      </p>
+      <Formula
+        label="checks on every train.result — server/trainer"
+        rows={[
+          ['decode', 'decodeGrad(grad) → exactly params values', 'per-tensor scaled f16'],
+          ['finite', 'every value finite', 'NaN or ±∞ → rejected'],
+          ['norm', '‖g‖₂ within the range honest runs produce', 'catches zero, tiny and inflated gradients'],
+          ['sub-batch', 'cosine(g, ∇ on a random sub-batch of the same x, y) ≥ threshold', 'rows chosen after the result arrives'],
+          ['loss', 'reported loss close to the server’s loss on that sub-batch', 'plausibility, not proof'],
+        ]}
+      />
+      <Formula
+        label="full audit — server/trainer"
+        rows={[
+          ['when', `the first ${TRAIN.firstAudits} train jobs of an identity, then with probability LUSCA_TRAIN_AUDIT_P (default ${TRAIN.auditP})`, 'bounded by a CPU budget'],
+          ['reference', 'lossAndGrad(weights of that version, x, y, B)', 'shared/sepia, same math as the neuron'],
+          ['passes', `cosine ≥ ${TRAIN.auditCosine} ∧ small relative error`, 'tolerances calibrated from GPU-vs-CPU runs'],
+        ]}
+      />
+      <p>
+        The server keeps a ring of recent weight snapshots, so an audit recomputes against the exact weights the neuron was given. An accepted gradient
+        goes through the server’s Adam optimizer (same clipping and learning-rate schedule as its own steps) and advances the weights version by one. A
+        result whose base version is more than <C>LUSCA_TRAIN_MAX_STALE</C> (default {TRAIN.maxStale}) versions old is <i>stale</i>: it is still checked
+        and paid if honest, but the gradient is not applied. The server’s own CPU training continues and yields to audits while GPU results are arriving.
+      </p>
+      <Table label="Training verdicts">
+        <thead>
+          <tr>
+            <th>verdict</th>
+            <th>gradient</th>
+            <th>INK</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td className="mono strong">applied</td>
+            <td>passed the cheap checks; applied with Adam</td>
+            <td>credited as pending</td>
+          </tr>
+          <tr>
+            <td className="mono strong">audited</td>
+            <td>passed a full recompute; applied</td>
+            <td>credited, and this identity’s pending INK becomes confirmed</td>
+          </tr>
+          <tr>
+            <td className="mono strong">stale</td>
+            <td>honest but too far behind; not applied</td>
+            <td>credited as pending</td>
+          </tr>
+          <tr>
+            <td className="mono strong">rejected</td>
+            <td>failed a cheap check; discarded</td>
+            <td>0, counts as a failure</td>
+          </tr>
+          <tr>
+            <td className="mono strong">audit-failed</td>
+            <td>failed the full recompute; discarded</td>
+            <td>0; all of this identity’s pending INK is forfeited and a strike is recorded</td>
+          </tr>
+        </tbody>
+      </Table>
+      <Callout kind="note" title="pending INK">
+        Training INK is held in escrow. It becomes confirmed when the identity’s next full audit passes and is forfeited if that audit fails. Only
+        confirmed INK counts toward a payout period and toward payable leaderboard totals; <C>ink</C> events carry <C>kind: 'train'</C> and{' '}
+        <C>status: pending | confirmed | forfeited</C>.
+      </Callout>
+
+      <H3 id="neurons-verify" n="8.4">
+        Dedupe spot-check verification
       </H3>
       <Formula
         label="result verification — server/neurons/coordinator.ts"
@@ -129,23 +221,24 @@ export function Neurons() {
         the tolerance is roughly 30,000× that.
       </p>
 
-      <H3 id="neurons-ink" n="8.4">
+      <H3 id="neurons-ink" n="8.5">
         INK
       </H3>
       <Formula
         label="inkFor() — server/neurons/coordinator.ts"
         rows={[
-          ['flops', '2 · rows · cols · 256', 'one multiply-add = 2 FLOPs'],
+          ['flops', 'dedupe: 2 · rows · cols · 256 · train: trainFlops(B)', 'one multiply-add = 2 FLOPs'],
           ['ink', 'max(0.01, round₂( flops / 10⁸ · (1 + 0.15 · zoneIndex) ))', 'EPI 0 · MESO 1 · BATHY 2 · ABYSSO 3 · HADAL 4'],
         ]}
       />
       <p>
-        One INK per 100 MFLOP of verified work, plus 15% per tier below EPI. A failed job earns 0. A BATHY job at full size: 2 · 64 · 2048 · 256 ={' '}
+        One INK per 100 MFLOP of verified work, plus 15% per tier below EPI, for both job types; training INK is pending until an audit confirms it
+        (8.3). A failed job earns 0. A BATHY dedupe job at full size: 2 · 64 · 2048 · 256 ={' '}
         {fmtInt(zoneJob('BATHY').flops)} FLOPs → 0.671 · 1.30 = <b>{zoneJob('BATHY').ink.toFixed(2)} INK</b>. Balances are kept per verified wallet (valid session
         token, <Link to="/docs/economics">10.3</Link>), otherwise per anonymous device id, otherwise per label.
       </p>
 
-      <H3 id="neurons-failure" n="8.5">
+      <H3 id="neurons-failure" n="8.6">
         Failure handling
       </H3>
       <Table label="Neuron failure handling">
@@ -190,20 +283,21 @@ export function Neurons() {
         pauses while the tab is hidden, and without a server the neuron does no work and shows no INK.
       </p>
 
-      <H3 id="neurons-use" n="8.6">
+      <H3 id="neurons-use" n="8.7">
         What the results are for
       </H3>
       <p>
-        Verified rows with cosine ≥ {NEURON.dupThreshold} become near-duplicate flags in the ingest pipeline (<Link to="/docs/dedupe">06.3</Link>).
+        Applied training gradients are SEPIA-0’s training steps: the weights version, GPU and server step counts and audit totals are on the{' '}
+        <Link to="/sepia">Model</Link> page. Verified dedupe rows with cosine ≥ {NEURON.dupThreshold} become near-duplicate flags in the ingest pipeline (<Link to="/docs/dedupe">06.3</Link>).
         Before marking, the coordinator recomputes the cosine of each candidate pair on the CPU — one 256-dim dot product — so a neuron that passed the
         spot-check still cannot fabricate duplicates on rows that were not checked.
       </p>
 
-      <H3 id="neurons-threats" n="8.7">
+      <H3 id="neurons-threats" n="8.8">
         Threat model
       </H3>
       <p>
-        Spot-checks catch lazy cheating. They do not stop a determined adversary. This is the honest list for the code as it stands.
+        Spot-checks and audits catch lazy cheating. They do not stop a determined adversary. This is the honest list for the code as it stands.
       </p>
       <Table label="Threat model">
         <thead>
@@ -220,6 +314,33 @@ export function Neurons() {
               <span className="tag hot">caught</span>
             </td>
             <td>Any checked row fails. Three in a row and the neuron is dropped.</td>
+          </tr>
+          <tr>
+            <td className="strong">random, zero or scaled gradients</td>
+            <td>
+              <span className="tag hot">caught</span>
+            </td>
+            <td>The norm check and the sub-batch cosine reject them before they reach Adam.</td>
+          </tr>
+          <tr>
+            <td className="strong">gradient on part of the batch</td>
+            <td>
+              <span className="tag hot">mostly caught</span>
+            </td>
+            <td>
+              The sub-batch is chosen after the result arrives, and every identity is fully audited on its first {TRAIN.firstAudits} jobs and then on about{' '}
+              {Math.round(TRAIN.auditP * 100)}% of them. A failed audit forfeits all pending INK, so the expected value of cutting corners is negative.
+            </td>
+          </tr>
+          <tr>
+            <td className="strong">plausible but poisoned gradients</td>
+            <td>
+              <span className="tag">partly open</span>
+            </td>
+            <td>
+              A gradient close enough to the honest one to pass the sub-batch cosine can still be applied between audits. Clipping and Adam bound the
+              effect of one step; audits and escrow make sustained manipulation costly, not impossible.
+            </td>
           </tr>
           <tr>
             <td className="strong">compute only some rows</td>
@@ -301,7 +422,7 @@ export function Neurons() {
           </li>
         </ul>
       </Callout>
-      <Src path="server/neurons/coordinator.ts · src/lib/gpu/{detect,bench,simkernel,neuron}.ts" />
+      <Src path="server/neurons/coordinator.ts · server/trainer · shared/sepia · src/lib/gpu/{detect,bench,simkernel,neuron}.ts · src/lib/gpu/train" />
     </>
   )
 }

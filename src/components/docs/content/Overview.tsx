@@ -18,7 +18,8 @@ const STATUS: [string, Status, string][] = [
   [`${CRAWL.defaultAgents} genesis agents (3 per arm) fetching live pages, robots.txt honored, identified as LuscaBot`, 'live', 'server/ingest'],
   ['Relevance scoring against a weighted lexicon, exact-hash and 64-bit SimHash dedupe', 'live', 'lexicon.ts · simhash.ts'],
   ['Append-only dataset with url + host provenance on every line', 'live', 'server/data/dataset.jsonl'],
-  [`${MODEL.name}: a ${fmtInt(MODEL.params)}-parameter character MLP, trained continuously on CPU, checkpointed`, 'live', 'server/trainer'],
+  [`${MODEL.name}: a ${fmtInt(MODEL.params)}-parameter character MLP, trained continuously, checkpointed`, 'live', 'server/trainer · shared/sepia'],
+  ['GPU training jobs: neurons compute SEPIA-0 gradients on server-picked batches; the server checks every result, fully recomputes a share, applies accepted gradients with Adam; INK pending until audited', 'live', 'src/lib/gpu/train · server/trainer'],
   ['WebGPU detection, GEMM benchmark, zone assignment, near-duplicate jobs, CPU spot-check, INK ledger', 'live', 'src/lib/gpu · server/neurons'],
   ['Wallet verification by one signed plain-text message; INK credited to a wallet only with a valid session token', 'live', 'server/auth'],
   ['SOL payouts every period: pool split by INK among verified wallets, capped, persisted before sending; off until the treasury is funded (LUSCA_PAYOUTS)', 'built', 'server/payouts'],
@@ -38,8 +39,10 @@ export function Overview() {
         core-dev news — keeps the pages that score as crypto-relevant, and trains a small model on them while you watch.
       </p>
       <p>
-        Users can attach a GPU from a browser tab. It does real side work for the data pipeline — near-duplicate search over hashed word vectors — and the
-        coordinator re-computes part of every answer on the CPU before it credits <b>INK</b>: points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified
+        Users can attach a GPU from a browser tab or a desktop program. It trains SEPIA: the server sends the current weights and a batch of text, the
+        GPU computes the gradient, and the server checks it, recomputes a share of jobs in full and applies accepted gradients with Adam. It also runs
+        near-duplicate search over hashed word vectors for the data pipeline. Checked work earns <b>INK</b>: points for verified GPU work; training INK is
+        pending until an audit confirms it. Each payout period, the payout pool is split by INK and paid in SOL to verified
         wallets. Every fetch, score, rejection,
         training step and verdict is broadcast as it happens. The Live page animates nothing that did not happen.
       </p>

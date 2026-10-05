@@ -134,8 +134,9 @@ function Hero() {
         </h1>
         <p className="hero-p">
           LUSCA runs agents that fetch public crypto web pages, score them for relevance and keep the useful ones in an open corpus. A small language
-          model trains on that corpus in public. <b>Connect your GPU</b> from the browser to run deduplication jobs; the server re-checks every job
-          and credits <b className="hot">INK</b>. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets.
+          model trains on that corpus in public. <b>Connect your GPU</b> from the browser and it computes training gradients for that model on
+          batches the server picks; the server checks every result, recomputes a share of them in full and applies the accepted ones. Checked work
+          earns <b className="hot">INK</b>. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets.
         </p>
         <div className="hero-cta">
           <Link to="/node" className="btn primary lg">
@@ -179,7 +180,7 @@ function HowItWorks() {
       n: '02',
       k: 'train',
       t: 'A small language model trains on it',
-      d: 'Every kept page becomes training text for SEPIA, a small character-level model that trains in public. The loss curve and samples are on the Model page, and you can prompt it.',
+      d: 'Every kept page becomes training text for SEPIA, a small character-level model. Connected GPUs compute its training gradients and the server applies the ones that pass its checks. The loss curve and samples are on the Model page, and you can prompt it.',
       live: !live ? `step ${DASH} · loss ${DASH}` : m.step ? `step ${fmtInt(m.step)} · loss ${fmtFixed(m.loss, 3)}` : 'waiting for enough text to start',
       to: '/sepia',
       cta: 'see the model',
@@ -187,8 +188,8 @@ function HowItWorks() {
     {
       n: '03',
       k: 'verify',
-      t: 'Your GPU checks the work',
-      d: 'Your graphics card compares new pages against the corpus to catch near-duplicates. The server re-computes part of every answer; each verified job earns INK.',
+      t: 'Your GPU trains the model',
+      d: 'Your graphics card computes SEPIA training gradients on batches the server picks, and also checks new pages for near-duplicates. The server checks every result and recomputes a share in full; training INK is pending until an audit confirms it.',
       live: live ? `${fmtInt(s.jobsVerified)} jobs verified · ${fmtCompact(s.inkIssued)} INK issued` : `${DASH} jobs verified · ${DASH} INK issued`,
       to: '/node',
       cta: 'start earning',

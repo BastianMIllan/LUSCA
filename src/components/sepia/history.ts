@@ -2,7 +2,7 @@
 // The live store keeps only the newest 2,000 loss points, so after a long
 // session the start of training would scroll off the chart. This keeps an
 // archive (oldest half merged pairwise when it grows) that survives the cap,
-// and resets whenever a new hello / replay loop / restarted trainer arrives.
+// and resets whenever a new hello / playback loop / restarted trainer arrives.
 import { useMemo } from 'react'
 import type { LossPoint } from '@shared/protocol'
 import { useSampled } from '@/lib/hooks'

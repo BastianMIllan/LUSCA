@@ -318,8 +318,9 @@ export default function Earn() {
             </span>
             <span className="rule-f mono">INK = verified GFLOP × 10 × (1 + 0.15 × tier)</span>
             <span className="rule-d">
-              Your GPU checks fetched pages for near-duplicates. The server re-does a few random rows of every answer: a match earns INK, a mismatch earns
-              zero, and 3 consecutive failed jobs disconnect the GPU for a cooldown. Tier runs from 0 (EPI) to 4 (HADAL).
+              Your GPU computes SEPIA training gradients on batches the server picks, and checks fetched pages for near-duplicates. The server checks
+              every result and recomputes a share of training jobs in full; training INK is pending until that audit passes and is forfeited if it
+              fails. A mismatch earns zero, and 3 consecutive failed jobs disconnect the GPU for a cooldown. Tier runs from 0 (EPI) to 4 (HADAL).
             </span>
             <span className="rule-s">
               <span className="tag rule-live-tag">live now</span>
@@ -364,7 +365,7 @@ export default function Earn() {
             <li>
               <span className="num hot">1</span>
               <p>
-                <b>Do verified work.</b> Every job that passes the spot-check adds INK. Earning needs no wallet, no slot purchase and no sign-up; you stop earning
+                <b>Do verified work.</b> Every job that passes the server’s checks adds INK; training INK counts once an audit confirms it. Earning needs no wallet, no slot purchase and no sign-up; you stop earning
                 when you stop contributing.
               </p>
             </li>

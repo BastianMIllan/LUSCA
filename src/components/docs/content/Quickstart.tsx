@@ -167,10 +167,14 @@ LUSCA_PAYOUT_MAX_SOL=5   LUSCA_PAYOUT_MAX_WALLET_SOL=1  LUSCA_PAYOUT_MIN_SOL=0.0
         <C>dryrun</C> plans and persists each period without signing or sending. Rules and status are served at <C>GET /api/payouts</C>; see{' '}
         <Link to="/docs/economics">10.2</Link>.
       </p>
-      <Code title="command-line neuron">{`npx tsx scripts/neuron.ts --server ws://localhost:8787/ws --label name --auth <token>`}</Code>
+      <Code title="command-line neuron · published build">{`curl -O https://lusca.ink/neuron.mjs
+node neuron.mjs --label name --auth <token>                              # joins lusca.ink
+node neuron.mjs --server ws://localhost:8787/ws --label name             # joins your local server`}</Code>
+      <Code title="command-line neuron · from source">{`npx tsx scripts/neuron.ts --server ws://localhost:8787/ws --label name --auth <token>`}</Code>
       <p>
-        A command-line neuron joins the same LUSCA server over the same socket as a browser neuron, with <C>kind: "desktop"</C>. It receives the same jobs,
-        is verified the same way and earns by the same formula. INK is kept on the machine’s device account; a wallet receives INK only through a
+        A command-line neuron joins the same LUSCA server over the same socket as a browser neuron, with <C>kind: "desktop"</C>. It needs Node 20+ and
+        nothing else. It computes SEPIA-0 training gradients on the CPU (batch 128) with the same code the server audits against (<C>shared/sepia</C>),
+        also takes dedupe jobs, is verified the same way and earns by the same formula. INK is kept on the machine’s device account; a wallet receives INK only through a
         verified session (one signed message, <Link to="/docs/economics">10.3</Link>), so <C>--wallet</C> alone does not route INK to a wallet. To receive SOL, pass <C>--auth &lt;token&gt;</C> (a sign-in token from the
         Node page, signed in your browser wallet) or <C>--keypair &lt;file&gt;</C> (a dedicated payout-only keypair, never a wallet that holds
         funds; it signs the sign-in message locally).

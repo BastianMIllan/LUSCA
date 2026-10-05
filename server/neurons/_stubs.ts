@@ -194,7 +194,9 @@ export function createStubTrainer(opts: Partial<TrainerOptions> = {}): TrainerAp
   let timer: NodeJS.Timeout | null = null
   const info = (): ModelInfo => ({
     name: 'SEPIA-0', params: 12345, arch: 'stub', vocab: 96, step, loss: loss.at(-1)?.loss ?? 0, val: null, corpusChars: chars, stepsPerSec: 10,
+    ...trainStats(),
   })
+  const trainStats = () => ({ version: step, gpuSteps: 0, serverSteps: step, gpuSamples: 0, contributors24h: 0, audits: { ok: 0, failed: 0 }, gpuStepsPerMin: 0 })
   return {
     start() {
       if (timer) return
@@ -216,6 +218,10 @@ export function createStubTrainer(opts: Partial<TrainerOptions> = {}): TrainerAp
     lossHistory: () => loss.slice(-1000),
     samples: () => [],
     generate: async (prompt, n) => ({ text: (prompt + ' rollup blob validator').slice(0, n), ms: 1 }),
+    // The stub has no model: neurons fall back to dedupe jobs.
+    issueTrainJob: async () => null,
+    submitTrainResult: async () => ({ verdict: 'rejected' as const, reason: 'no trainer', flops: 0, audited: false }),
+    trainStats,
   }
 }
 

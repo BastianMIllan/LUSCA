@@ -1,11 +1,17 @@
-// LUSCA desktop neuron — a headless CPU worker for the coordinator.
+// LUSCA desktop neuron — a headless CPU worker for the coordinator. It trains SEPIA: the server
+// sends a batch of corpus text plus the current weights, this program computes the training
+// gradient (shared/sepia lossAndGrad, the same code the server audits with) and sends it back;
+// the server checks it and applies it with its optimizer. Dedupe (simmatrix) jobs still run too.
 //
+//   node neuron.mjs --auth <token>                        (public build: dist/neuron.mjs, Node ≥ 20)
 //   npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--keypair file | --auth token] [--jobs n] [--quiet]
 //
-// Flags take `--flag value` or `--flag=value`; a bare ws:// url is accepted as the server
-// too (`npx tsx scripts/neuron.ts ws://host:8787/ws`). Env: LUSCA_WS, or PORT → ws://127.0.0.1:$PORT/ws.
+// `npm run build:neuron` bundles this file and its imports (ws included) into one dependency-free
+// ESM file, dist/neuron.mjs, served at https://lusca.ink/neuron.mjs; that build defaults --server
+// to wss://lusca.ink/ws. Flags take `--flag value` or `--flag=value`; a bare ws:// url is accepted
+// as the server too. Env: LUSCA_WS, or PORT → ws://127.0.0.1:$PORT/ws.
 //
-//   --server  coordinator websocket          (default ws://127.0.0.1:8787/ws)
+//   --server  coordinator websocket          (default ws://127.0.0.1:8787/ws; bundle: wss://lusca.ink/ws)
 //   --label   name on the leaderboard        (default "<cpu model> · desktop")
 //   --auth    sign-in token from the Node page (verify in your browser wallet; env LUSCA_AUTH).
 //             Preferred: no key material on this machine.
@@ -16,17 +22,25 @@
 //   --jobs    exit after n verified jobs     (default: run until Ctrl-C)
 //   --device  override the device id used for the ledger (16–64 chars; keep it secret)
 //   --quiet   only verdict failures and a summary every 25 jobs
+//   --no-train  dedupe jobs only (no SEPIA training)
 //
-// 1. Benchmarks one CPU thread with a JS matmul → median GFLOPS (the server derives the zone).
+// 1. Benchmarks one CPU thread with a JS matmul → median GFLOPS (the server derives the zone),
+//    and times one SEPIA gradient on a fixed batch (also checks the f16 gradient codec).
 // 2. Connects to the hub websocket and registers as a `desktop` neuron.
-// 3. Loops job.request → bestMatchesCPU (shared/vectorize.ts) → job.result, printing every
-//    verdict ('ink' events for our neuron id) and the running INK total.
+// 3. Loops job.request {caps: {train, version}} → job → result:
+//      train     → weights (f16, only when the held version is not current) + x/y batch →
+//                  lossAndGrad → encodeGrad → train.result
+//      simmatrix → bestMatchesCPU (shared/vectorize.ts) → job.result
+//    printing every verdict ('ink' events for our neuron id) and the running INK totals.
 // 4. Handles {t:'error'} (corpus warming up, cool-downs, kicks, full pool) with backoff,
 //    reconnects on socket loss, and sends neuron.leave on Ctrl-C.
 //
-// Same verification as browser neurons: the coordinator re-checks random rows of every
-// result on its own CPU before any INK is issued. INK is points for verified work; each payout
-// period the payout pool is split by INK and paid in SOL to verified wallets.
+// Verification: dedupe results are re-checked on random rows; every training gradient is
+// compared with a server-computed gradient on a random sub-batch, and full audits (the whole
+// gradient recomputed from the same weights) run on the first jobs and then at random. Training
+// INK is held 'pending' until this identity's next full audit passes ('confirmed'); a failed
+// audit forfeits the pending INK. Only confirmed INK counts toward payouts: each payout period
+// the payout pool is split by INK and paid in SOL to verified wallets.
 
 import os from 'node:os'
 import fs from 'node:fs'
@@ -35,12 +49,24 @@ import { createHash, randomBytes } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { WebSocket } from 'ws'
 import { ZONES, zoneFor } from '../shared/protocol.ts'
-import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, Zone } from '../shared/protocol.ts'
+import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, TrainJob, Zone } from '../shared/protocol.ts'
 import { bestMatchesCPU } from '../shared/vectorize.ts'
 import { b64ToF32 } from '../shared/b64.ts'
 import { base58Decode, base58Encode, isSolanaAddress } from '../shared/base58.ts'
 import type { AuthNonce, AuthSession } from '../shared/payouts.ts'
 import { privateKeyFromSeed, rawPublicKey, signEd25519 } from '../server/auth/ed25519.ts'
+import { SEPIA, cosine, decodeGrad, encodeGrad, f16ToF32, lossAndGrad, trainFlops } from '../shared/sepia/index.mjs'
+
+// ─── build constants ─────────────────────────────────────────────────────────
+
+// Replaced by scripts/build-neuron.mjs (esbuild `define`) in the public bundle; under tsx these
+// identifiers are undeclared globals, so `typeof` reads 'undefined' and the dev defaults apply.
+declare const __LUSCA_DEFAULT_WS__: string
+declare const __LUSCA_BUILD__: string
+const BUNDLED_WS: string | null = typeof __LUSCA_DEFAULT_WS__ === 'string' ? __LUSCA_DEFAULT_WS__ : null
+const BUILD_ID: string = typeof __LUSCA_BUILD__ === 'string' ? __LUSCA_BUILD__ : 'source'
+const PROG = BUNDLED_WS ? 'node neuron.mjs' : 'npx tsx scripts/neuron.ts'
+const MIN_NODE_MAJOR = 20
 
 // ─── args ────────────────────────────────────────────────────────────────────
 
@@ -53,12 +79,14 @@ interface Args {
   device: string | null
   jobs: number
   quiet: boolean
+  train: boolean
   help: boolean
 }
 
 function defaultServer(): string {
   const env = process.env.LUSCA_WS?.trim()
   if (env) return env
+  if (BUNDLED_WS && !process.env.PORT?.trim()) return BUNDLED_WS
   return `ws://127.0.0.1:${process.env.PORT?.trim() || '8787'}/ws`
 }
 
@@ -72,6 +100,7 @@ function parseArgs(argv: string[]): Args {
     device: null,
     jobs: 0,
     quiet: false,
+    train: true,
     help: false,
   }
   for (let i = 0; i < argv.length; i++) {
@@ -126,6 +155,14 @@ function parseArgs(argv: string[]): Args {
       case '--quiet':
       case '-q':
         out.quiet = true
+        break
+      case '--no-train':
+        out.train = false
+        break
+      case '--version':
+      case '-v':
+        process.stdout.write(`lusca-neuron ${BUILD_ID} · node ${process.version}\n`)
+        process.exit(0)
         break
       case '--help':
       case '-h':
@@ -232,6 +269,60 @@ function benchmarkCpu(): { gflops: number; n: number; runs: number[] } {
   }
   if (!Number.isFinite(C[(N * N) >> 1])) throw new Error('CPU matmul produced non-finite output')
   return { gflops: median(runs), n: N, runs }
+}
+
+// ─── SEPIA training helpers ──────────────────────────────────────────────────
+
+/** base64 → a fresh, 0-offset Uint8Array (safe to view as Uint16/Float32). */
+function b64Bytes(b64: string): Uint8Array {
+  const buf = Buffer.from(b64, 'base64')
+  const out = new Uint8Array(buf.length)
+  out.set(buf)
+  return out
+}
+
+function bytesB64(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+}
+
+/** base64 f16 weights → Float32Array params (checks size and finiteness). */
+function decodeWeights(b64: string): Float32Array {
+  const bytes = b64Bytes(b64)
+  if (bytes.length !== SEPIA.params * 2) throw new Error(`weights are ${bytes.length} bytes, expected ${SEPIA.params * 2} (f16 × ${SEPIA.params})`)
+  const p = f16ToF32(new Uint16Array(bytes.buffer, 0, SEPIA.params))
+  for (let i = 0; i < p.length; i++) if (!Number.isFinite(p[i])) throw new Error(`weights hold a non-finite value at ${i}`)
+  return p
+}
+
+/**
+ * Time one gradient on a fixed batch from deterministic small weights and check the f16 gradient
+ * codec round-trips (cosine ≥ 0.999). Real work, not a score: it is the same lossAndGrad that runs
+ * on every train job, so a broken build stops here instead of failing audits.
+ */
+function trainSelfCheck(B: number): { ms: number; loss: number; codecCos: number; gflops: number } {
+  const n = SEPIA.params
+  const params = new Float32Array(n)
+  let s = 0x9e3779b9
+  const rnd = () => {
+    s = (s + 0x6d2b79f5) | 0
+    let t = Math.imul(s ^ (s >>> 15), 1 | s)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  for (let i = 0; i < n; i++) params[i] = (rnd() - 0.5) * 0.1
+  const x = new Uint8Array(B * SEPIA.ctx)
+  const y = new Uint8Array(B)
+  for (let i = 0; i < x.length; i++) x[i] = Math.floor(rnd() * SEPIA.vocab)
+  for (let i = 0; i < B; i++) y[i] = Math.floor(rnd() * SEPIA.vocab)
+  const g = new Float32Array(n)
+  lossAndGrad(params, x, y, B, g) // JIT warm-up
+  const t0 = performance.now()
+  const loss = lossAndGrad(params, x, y, B, g)
+  const ms = Math.max(performance.now() - t0, 0.01)
+  if (!Number.isFinite(loss)) throw new Error('SEPIA self-check: loss is not finite')
+  const codecCos = cosine(g, decodeGrad(encodeGrad(g)))
+  if (!(codecCos >= 0.999)) throw new Error(`SEPIA self-check: gradient codec cosine ${codecCos.toFixed(5)} < 0.999`)
+  return { ms, loss, codecCos, gflops: trainFlops(B) / (ms * 1e6) }
 }
 
 // ─── identity ────────────────────────────────────────────────────────────────
@@ -392,9 +483,12 @@ function usage(): string {
     '',
     `  ${bold('LUSCA desktop neuron')}`,
     '',
-    '  npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--keypair file | --auth token] [--jobs n] [--quiet]',
+    `  ${PROG} [--auth token | --keypair file] [--label name] [--server url] [--jobs n] [--quiet] [--no-train]`,
     '',
-    '  --server   coordinator websocket          (env LUSCA_WS, default ws://127.0.0.1:8787/ws)',
+    '  Trains SEPIA on this CPU: computes gradients on batches chosen by the server, which audits',
+    '  them and applies them. Also runs dedupe jobs. Node 20 or newer.',
+    '',
+    `  --server   coordinator websocket          (env LUSCA_WS, default ${defaultServer()})`,
     '  --label    name on the leaderboard        (default: cpu model)',
     '  --auth     sign-in token from the Node page (env LUSCA_AUTH; preferred: no key on this machine)',
     '  --keypair  dedicated payout-only keypair JSON (never a wallet that holds funds); signs one',
@@ -403,14 +497,23 @@ function usage(): string {
     '  --jobs     exit after n verified jobs     (default: 0 = run until Ctrl-C)',
     '  --device   override the ledger device id  (16–64 chars of A-Z a-z 0-9 _ -; keep it private)',
     '  --quiet    only failures + a summary every 25 verified jobs',
+    '  --no-train dedupe jobs only (no SEPIA training)',
+    '  --version  print the build id',
     '',
-    '  INK is earned without a wallet (kept on this device). Each payout period the payout pool',
-    '  is split by INK and paid in SOL to verified wallets.',
+    '  INK is earned without a wallet (kept on this device). Training INK is pending until the',
+    '  next full audit of this identity passes, then confirmed; only confirmed INK is paid. Each',
+    '  payout period the payout pool is split by INK and paid in SOL to verified wallets.',
+    '  Source: https://github.com/BastianMIllan/LUSCA',
     '',
   ].join('\n')
 }
 
 async function main() {
+  const major = Number(process.versions.node.split('.')[0])
+  if (!(major >= MIN_NODE_MAJOR)) {
+    process.stderr.write(`LUSCA neuron needs Node ${MIN_NODE_MAJOR} or newer (this is ${process.version}). Install the LTS from https://nodejs.org\n`)
+    process.exit(2)
+  }
   let args: Args
   try {
     args = parseArgs(process.argv.slice(2))
@@ -439,6 +542,19 @@ async function main() {
   process.stdout.write(
     `  ${dim('bench  ')} ${bold(fmtG(bench.gflops))} GFLOPS ${dim(`(median of ${bench.runs.length} · N=${bench.n} · 1 thread)`)} → ${hot(zone)} ${dim(`· ${zinfo.name} · ink bonus ×${zinfo.bonus.toFixed(2)}`)}\n`,
   )
+  if (args.train) {
+    try {
+      const sc = trainSelfCheck(128)
+      process.stdout.write(
+        `  ${dim('sepia  ')} ${SEPIA.params.toLocaleString('en-US')} params · grad B=128 in ${sc.ms.toFixed(0)} ms ${dim(`(${fmtG(sc.gflops)} GFLOPS · f16 codec cos ${sc.codecCos.toFixed(5)})`)}\n`,
+      )
+    } catch (e) {
+      process.stderr.write(`${red('error')} ${(e as Error).message} — run with --no-train for dedupe jobs only\n`)
+      process.exit(2)
+    }
+  } else {
+    process.stdout.write(`  ${dim('sepia  ')} training off (--no-train) · dedupe jobs only\n`)
+  }
   process.stdout.write(`  ${dim('server ')} ${args.server}\n`)
   process.stdout.write(`  ${dim('label  ')} ${label}\n`)
 
@@ -514,8 +630,22 @@ async function main() {
   let jobs = 0
   let verified = 0
   let failed = 0
-  let ink = 0
+  let ink = 0 // confirmed INK seen this session (dedupe jobs + released training escrow)
+  let forfeited = 0
+  let trainJobs = 0
   let flops = 0
+  // Training INK in escrow, per job id: released into `ink` when a full audit of this identity
+  // passes, forfeited when one fails. The server's ledger is authoritative; this mirrors its events.
+  const escrow = new Map<string, number>()
+  const released = new Map<string, number>() // audited train job id → escrow moved locally on that audit
+  const pendingInk = () => {
+    let s = 0
+    for (const v of escrow.values()) s += v
+    return s
+  }
+  // SEPIA weights held by version, so the server can skip resending them (job.weights === null).
+  let held: { version: number; params: Float32Array } | null = null
+  let grad: Float32Array | null = null
   let errStreak = 0
   let warmupLogged = false
   let requestTimer: NodeJS.Timeout | null = null
@@ -585,7 +715,7 @@ async function main() {
     requestTimer = setTimeout(() => {
       requestTimer = null
       if (stopping || !neuronId) return
-      if (!send({ t: 'job.request' })) return
+      if (!send({ t: 'job.request', caps: { train: args.train, version: args.train && held ? held.version : null } })) return
       watchdog = setTimeout(() => {
         watchdog = null
         if (stopping || !neuronId) return
@@ -595,16 +725,69 @@ async function main() {
     }, delay)
   }
 
-  const summary = () =>
-    `${fmtDur(Date.now() - startedAt)} · ${jobs} jobs · ${verified} verified · ${failed} failed · ${fmtFlop(flops)} · ${hot(`${fmtInk(ink)} INK`)}`
+  const inkLine = () => {
+    const p = pendingInk()
+    return `${hot(`${fmtInk(ink)} INK confirmed`)}${p > 0 ? ` · ${fmtInk(p)} pending` : ''}${forfeited > 0 ? ` · ${red(`${fmtInk(forfeited)} forfeited`)}` : ''}`
+  }
 
-  const handleJob = (job: SimJob) => {
+  const summary = () =>
+    `${fmtDur(Date.now() - startedAt)} · ${jobs} jobs (${trainJobs} train) · ${verified} verified · ${failed} failed · ${fmtFlop(flops)} · ${inkLine()}`
+
+  const remember = (id: string) => {
+    mine.add(id)
+    if (mine.size > 2000) mine.delete(mine.values().next().value as string)
+  }
+
+  /** SEPIA training step: gradient of the mean cross-entropy on the server's batch. */
+  const handleTrainJob = (job: TrainJob) => {
+    const B = job.batch
+    if (!(Number.isInteger(B) && B > 0 && B <= 65536)) throw new Error(`bad batch size ${B}`)
+    if (job.ctx !== SEPIA.ctx) throw new Error(`context ${job.ctx} does not match SEPIA ctx ${SEPIA.ctx} — update this program`)
+    if (job.weights !== null) {
+      held = { version: job.version, params: decodeWeights(job.weights) }
+    } else if (!held || held.version !== job.version) {
+      const have = held ? `v${held.version}` : 'none'
+      held = null // the next request asks for the weights again
+      throw new Error(`job is for weights v${job.version} but this neuron holds ${have}`)
+    }
+    const x = b64Bytes(job.x)
+    const y = b64Bytes(job.y)
+    if (x.length !== B * SEPIA.ctx || y.length !== B) throw new Error(`batch payload is ${x.length}+${y.length} bytes, expected ${B * SEPIA.ctx}+${B}`)
+    for (let i = 0; i < x.length; i++) if (x[i] >= SEPIA.vocab) throw new Error('batch holds an id outside the vocabulary')
+    for (let i = 0; i < y.length; i++) if (y[i] >= SEPIA.vocab) throw new Error('batch holds a target outside the vocabulary')
+    if (!grad || grad.length !== SEPIA.params) grad = new Float32Array(SEPIA.params)
+    const t0 = performance.now()
+    const loss = lossAndGrad(held.params, x, y, B, grad)
+    const ms = performance.now() - t0
+    if (!Number.isFinite(loss)) throw new Error('loss is not finite')
+    const f = Number.isFinite(job.flops) && job.flops > 0 ? job.flops : trainFlops(B)
+    remember(job.id)
+    const ok = send({ t: 'train.result', result: { id: job.id, kind: 'train', grad: bytesB64(encodeGrad(grad)), loss, ms: Math.round(ms * 100) / 100 } })
+    if (!ok) {
+      warn(`train job ${shortId(job.id)} computed but the socket closed before sending`)
+      return
+    }
+    jobs++
+    trainJobs++
+    flops += f
+    errStreak = 0
+    info(
+      `train ${bone(shortId(job.id))} · SEPIA v${job.version}${job.weights !== null ? dim(' (new weights)') : ''} · B=${B} · loss ${loss.toFixed(3)} · ${fmtFlop(f)} · ${ms.toFixed(0)} ms · ${fmtG(f / (Math.max(ms, 0.001) * 1e6))} GFLOPS`,
+    )
+    if (!args.jobs || jobs - failed < args.jobs) requestJob(0)
+  }
+
+  const handleJob = (job: SimJob | TrainJob) => {
     if (watchdog) {
       clearTimeout(watchdog)
       watchdog = null
     }
     try {
-      if (job.kind !== 'simmatrix') throw new Error(`unknown job kind ${String(job.kind)}`)
+      if (job.kind === 'train') {
+        handleTrainJob(job)
+        return
+      }
+      if (job.kind !== 'simmatrix') throw new Error(`unknown job kind ${String((job as { kind?: unknown }).kind)} — update this program`)
       const { rows, cols, dim: d } = job
       if (!(rows > 0 && cols > 0 && d > 0)) throw new Error(`empty job ${rows}×${cols}×${d}`)
       const a = b64ToF32(job.a)
@@ -614,8 +797,7 @@ async function main() {
       const r = bestMatchesCPU(a, b, rows, cols, d)
       const ms = performance.now() - t0
       const f = Number.isFinite(job.flops) && job.flops > 0 ? job.flops : 2 * rows * cols * d
-      mine.add(job.id)
-      if (mine.size > 2000) mine.delete(mine.values().next().value as string)
+      remember(job.id)
       if (!send({ t: 'job.result', result: { id: job.id, best: r.best, sim: r.sim, ms: Math.round(ms * 100) / 100 } })) {
         warn(`job ${shortId(job.id)} computed but the socket closed before sending`)
         return
@@ -625,7 +807,7 @@ async function main() {
       errStreak = 0
       info(`job ${bone(shortId(job.id))} · ${rows}×${cols}×${d} · ${fmtFlop(f)} · ${ms.toFixed(ms < 10 ? 1 : 0)} ms · ${fmtG(f / (Math.max(ms, 0.001) * 1e6))} GFLOPS eff.`)
       // One job at a time; the coordinator keeps one request queued, so ask right behind the result.
-      if (!args.jobs || verified + 1 < args.jobs) requestJob(0)
+      if (!args.jobs || jobs - failed < args.jobs) requestJob(0)
     } catch (e) {
       errStreak++
       bad(`job ${shortId(job.id)} rejected locally: ${(e as Error).message}`)
@@ -635,15 +817,56 @@ async function main() {
 
   const handleInk = (ev: InkEvent) => {
     if (ev.neuronId !== neuronId && !mine.has(ev.jobId)) return
-    if (ev.verified) {
+    const status = ev.status ?? (ev.verified ? 'confirmed' : undefined)
+    const isTrain = ev.kind === 'train'
+    if (status === 'forfeited') {
+      // A failed full audit: every pending training INK of this identity is lost. The server's
+      // amount is authoritative (it can include escrow from earlier sessions); the job's own
+      // rejection arrives as a separate event.
+      const lost = ev.ink > 0 ? ev.ink : pendingInk()
+      forfeited += lost
+      escrow.clear()
+      bad(`${ev.reason} · ${fmtInk(lost)} pending INK forfeited`)
+    } else if (ev.verified && isTrain && status === 'confirmed' && released.has(ev.jobId)) {
+      // The escrow-release line that follows a passed full audit (same job id): its amount is
+      // authoritative; correct the local estimate moved into `ink` on the audit event.
+      const guessed = released.get(ev.jobId) ?? 0
+      released.set(ev.jobId, ev.ink)
+      ink += ev.ink - guessed
+      good(`${bone('audit passed')} · ${hot(`${fmtInk(ev.ink)} pending INK confirmed`)} ${dim(`· ${ev.reason}`)} · ${inkLine()}`)
+    } else if (ev.verified && status === 'pending') {
       verified++
-      ink += ev.ink
-      good(`${bone('verified')} ${hot(`+${fmtInk(ev.ink)} INK`)} ${dim(`· ${ev.reason}`)} · total ${bold(fmtInk(ink))} INK · ${verified}/${verified + failed}`)
+      escrow.set(ev.jobId, ev.ink)
+      good(`${bone('verified')} ${hot(`+${fmtInk(ev.ink)} INK`)} ${dim('pending')} ${dim(`· ${ev.reason}`)} · ${inkLine()} · ${verified}/${verified + failed}`)
       if (QUIET && verified % 25 === 0) line(dim('·'), summary(), true)
+    } else if (ev.verified) {
+      const was = escrow.get(ev.jobId)
+      if (was !== undefined) {
+        // An escrowed job confirmed on its own (already counted as verified).
+        escrow.delete(ev.jobId)
+        ink += ev.ink || was
+        good(`${bone('confirmed')} ${hot(`+${fmtInk(ev.ink || was)} INK`)} ${dim(`· ${ev.reason}`)} · ${inkLine()}`)
+      } else {
+        verified++
+        ink += ev.ink
+        // A confirmed training job means this identity's full audit passed: the escrow is released
+        // (the server follows up with the exact released amount under the same job id).
+        const moved = isTrain ? pendingInk() : 0
+        if (moved > 0) {
+          ink += moved
+          escrow.clear()
+        }
+        if (isTrain) {
+          released.set(ev.jobId, moved)
+          if (released.size > 200) released.delete(released.keys().next().value as string)
+        }
+        good(`${bone(isTrain ? 'audited' : 'verified')} ${hot(`+${fmtInk(ev.ink)} INK`)} ${dim('confirmed')} ${dim(`· ${ev.reason}`)} · ${inkLine()} · ${verified}/${verified + failed}`)
+        if (QUIET && verified % 25 === 0) line(dim('·'), summary(), true)
+      }
     } else {
       failed++
       bad(`rejected · ${ev.reason}`)
-      if (!args.jobs || verified < args.jobs) requestJob(200) // harmless if one is already queued
+      if (!args.jobs || jobs - failed < args.jobs) requestJob(200) // harmless if one is already queued
     }
     if (args.jobs && verified >= args.jobs) void shutdown(`reached ${args.jobs} verified job${args.jobs === 1 ? '' : 's'}`)
   }
@@ -765,7 +988,7 @@ async function main() {
     })
     sock.on('error', (e: Error & { code?: string }) => {
       if (stopping) return
-      if (e.code === 'ECONNREFUSED') warn(`coordinator unreachable at ${args.server} — is the server running? (npm run server)`)
+      if (e.code === 'ECONNREFUSED') warn(`coordinator unreachable at ${args.server} — is the server running?${/\/\/(127\.0\.0\.1|localhost)[:/]/.test(args.server) ? ' (npm run server)' : ''}`)
       else warn(`socket error: ${e.message}`)
     })
     sock.on('close', (code) => {

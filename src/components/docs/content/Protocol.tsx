@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { HUB } from '../facts'
 import { C, Callout, Code, H3, Src, Table } from '../ui'
 
@@ -12,11 +13,11 @@ const SERVER: Row[] = [
   ['discover', 'agentId · from · picks (≤ 6) · total · ts', 'after links are scored', 'all · non-essential'],
   ['domain', 'domain: DomainInfo', 'host counters change (≤ 1/s per host)', 'all'],
   ['stats', 'stats: Stats · sectors: SectorInfo[]', 'every 1 s', 'all'],
-  ['loss', 'point: LossPoint · model: ModelInfo', 'every 25 training steps', 'all'],
+  ['loss', 'point: LossPoint · model: ModelInfo (incl. version, gpuSteps, serverSteps, gpuSamples, contributors24h, audits, gpuStepsPerMin)', 'every 25 training steps', 'all'],
   ['sample', 'step · text', 'every 600 training steps', 'all'],
   ['neurons', 'neurons: NeuronInfo[] (≤ 500)', 'on change (≤ 2/s) and every 5 s', 'all'],
-  ['job', 'job: SimJob', 'answer to job.request', 'the assigned neuron'],
-  ['ink', 'event: InkEvent', 'every verdict, pass or fail', 'all'],
+  ['job', 'job: SimJob | TrainJob (discriminate on job.kind)', 'answer to job.request', 'the assigned neuron'],
+  ['ink', 'event: InkEvent · kind: sim | train · status: confirmed | pending | forfeited', 'every verdict, pass or fail, and every escrow change', 'all'],
   ['neuron.ok', 'neuron: NeuronInfo · auth: verified | invalid | none', 'answer to neuron.register', 'that neuron'],
   ['payout', 'overview: PayoutsOverview', 'a payout period closes or a payout transaction confirms', 'all'],
   ['error', 'msg', 'a request could not be served', 'that client'],
@@ -24,8 +25,9 @@ const SERVER: Row[] = [
 
 const CLIENT: [string, string, string][] = [
   ['neuron.register', 'label · zone · gflops · kind · wallet · adapter · auth', 'join the pool (or update identity); auth = session token, the only way INK reaches a wallet'],
-  ['job.request', '—', 'ask for one job; queued until a job is available'],
-  ['job.result', 'result: { id, best[], sim[] (cosine similarity), ms }', 'answer the outstanding job'],
+  ['job.request', 'caps?: { train?: boolean, version?: number | null }', 'ask for one job; queued until a job is available. train: true = the neuron can take training jobs; version = the weights version it already holds (null = none)'],
+  ['job.result', 'result: { id, best[], sim[] (cosine similarity), ms }', 'answer the outstanding dedupe job'],
+  ['train.result', "result: { id, kind: 'train', grad (base64 encodeGrad), loss, ms }", 'answer the outstanding training job'],
   ['neuron.leave', '—', 'leave the pool; the socket stays open as a viewer'],
   ['ping', '—', 'accepted and ignored (keep-alive)'],
 ]
@@ -199,6 +201,46 @@ export function Protocol() {
       <p>
         <C>a</C> and <C>b</C> are base64 of little-endian <C>Float32Array</C>s, row-major: <C>rows × dim</C> and <C>cols × dim</C>.
       </p>
+      <Code lang="json" title="neuron → server · job.request with training capability">{`{
+  "t": "job.request",
+  "caps": { "train": true, "version": 41873 }
+}`}</Code>
+      <Code lang="json" title="server → neuron · job (training; payloads truncated)">{`{
+  "t": "job",
+  "job": {
+    "id": "t9c-4e1f07",
+    "kind": "train",
+    "version": 41874,
+    "weights": "AFw/vAC4ADy…",
+    "batch": 1024,
+    "ctx": 16,
+    "x": "VGhlIHZhbGlk…",
+    "y": "ZXRoZXJldW0…",
+    "flops": 1132462080,
+    "issuedAt": 1791115260000
+  }
+}`}</Code>
+      <p>
+        <C>weights</C> is base64 of the model parameters as little-endian f16, in the layout of <C>SEPIA.layout</C> (<C>shared/sepia</C>); it is{' '}
+        <C>null</C> when the neuron reported that it already holds <C>version</C>. <C>x</C> is base64 of a <C>Uint8Array</C> of <C>batch × ctx</C>{' '}
+        character ids (row-major), <C>y</C> of <C>batch</C> next-character ids, both from <C>encodeChars</C>. <C>flops</C> is{' '}
+        <C>trainFlops(batch)</C>, forward plus backward.
+      </p>
+      <Code lang="json" title="neuron → server · train.result (gradient truncated)">{`{
+  "t": "train.result",
+  "result": {
+    "id": "t9c-4e1f07",
+    "kind": "train",
+    "grad": "AAAAPQrXozsAAIA7…",
+    "loss": 2.3184,
+    "ms": 41.7
+  }
+}`}</Code>
+      <p>
+        <C>grad</C> is base64 of <C>encodeGrad(g)</C>: a header of one f32 scale per layout tensor followed by each tensor as scaled f16, where{' '}
+        <C>g</C> = d(mean cross-entropy over the batch)/d(params). <C>loss</C> is that mean cross-entropy. The server answers with an <C>ink</C>{' '}
+        event whose <C>kind</C> is <C>train</C>; checks, audits and verdicts are described in <Link to="/docs/neurons">08.3</Link>.
+      </p>
       <Code lang="json" title="neuron → server · job.result (arrays truncated)">{`{
   "t": "job.result",
   "result": {
@@ -219,6 +261,22 @@ export function Protocol() {
     "ts": 1791115201006
   }
 }`}</Code>
+      <Code lang="json" title="server → client · ink (training, pending)">{`{
+  "t": "ink",
+  "event": {
+    "neuronId": "6f1d3c2a-9b7e-4f0a-8c55-2e4d1a0b9c7f",
+    "jobId": "t9c-4e1f07",
+    "ink": 14.72,
+    "verified": true,
+    "kind": "train",
+    "status": "pending",
+    "reason": "applied · cosine checks passed · held until the next audit",
+    "ts": 1791115260052
+  }
+}`}</Code>
+      <p>
+        Values in these examples are illustrative of the shape only; the reason strings and numbers come from the running server.
+      </p>
       <Code lang="bash" title="rest · generate">{`curl -s localhost:8787/api/generate \\
   -H 'content-type: application/json' \\
   -d '{"prompt":"The validator ","n":120,"temperature":0.8}'`}</Code>
@@ -227,7 +285,7 @@ export function Protocol() {
         Timestamps are milliseconds since the Unix epoch. Ids are opaque strings; page ids are stable across restarts (they derive from the normalized
         URL), neuron ids are per connection.
       </Callout>
-      <Src path="shared/protocol.ts · server/http.ts" />
+      <Src path="shared/protocol.ts · shared/sepia · server/http.ts" />
     </>
   )
 }

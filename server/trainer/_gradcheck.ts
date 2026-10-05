@@ -1,5 +1,6 @@
 // Numeric gradient check for SEPIA-0's hand-written backward pass.
-// Run: npx tsx server/trainer/_gradcheck.ts
+// Run: npx tsx server/trainer/_gradcheck.ts   (model math: shared/sepia/model.mjs;
+// distributed-training API tests: npx tsx shared/sepia/_test.ts)
 //
 // Central finite differences in Float64 on randomly chosen parameters of every
 // tensor (embeddings, W1, b1, W2, b2), on a small config and on the real

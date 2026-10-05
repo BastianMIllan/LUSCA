@@ -58,8 +58,9 @@ export function Sepia() {
     <>
       <p className="dlead">
         SEPIA-0 is a character-level multilayer perceptron — the Bengio et al. (2003) neural language model, in the shape Karpathy’s makemore teaches.
-        It trains continuously, in public, on exactly the text the arms accept. It is small on purpose: it runs on one CPU core next to the agents and
-        its loss curve moves within minutes.
+        It trains continuously, in public, on exactly the text the arms accept. Connected GPU neurons compute its training gradients on batches the
+        server picks; the server audits them and applies the accepted ones with Adam, and keeps training on one CPU core when no GPU work arrives. It is
+        small on purpose: a full gradient can be recomputed on the server to check a neuron, and its loss curve moves within minutes.
       </p>
       <LiveModel />
 
@@ -179,7 +180,10 @@ export function Sepia() {
           <tr>
             <td>compute</td>
             <td className="mono strong">1 worker thread · {Math.round(MODEL.duty * 100)}% duty</td>
-            <td>{MODEL.chunkMs} ms of steps, then yield; runs on the server’s CPU, not on neurons</td>
+            <td>
+              {MODEL.chunkMs} ms of steps, then yield. The server’s own CPU steps continue alongside GPU training jobs and give way to audits while GPU
+              results are arriving (<Link to="/docs/neurons">08.3</Link>)
+            </td>
           </tr>
           <tr>
             <td>checkpoint</td>
@@ -188,6 +192,12 @@ export function Sepia() {
           </tr>
         </tbody>
       </Table>
+      <p>
+        Every applied update, from a neuron or from the server’s own worker, advances the weights version by one and goes through the same Adam state,
+        gradient clip and learning-rate schedule. A neuron result computed against an older version is still applied if it is at most{' '}
+        <C>LUSCA_TRAIN_MAX_STALE</C> (default 64) versions behind; older results are marked stale and not applied. The job flow, batch sizes and audits
+        are in <Link to="/docs/neurons">08.3</Link>.
+      </p>
       <p>
         <C>LossPoint.tokens</C> on the wire is <C>step × {MODEL.batch}</C>: characters predicted so far, which overcounts unique text because positions
         are sampled with replacement.
@@ -226,7 +236,7 @@ export function Sepia() {
               <span className="tag hot">live</span>
             </td>
             <td>char-MLP · {fmtInt(MODEL.params)} params</td>
-            <td>one CPU worker on the coordinator</td>
+            <td>GPU neurons compute gradients on server-picked batches; the coordinator audits them, applies them with Adam and trains on one CPU worker</td>
           </tr>
           <tr>
             <td className="mono strong">SEPIA-1</td>

@@ -73,15 +73,18 @@ const FAQ: [string, ReactNode][] = [
   [
     'What does my GPU actually compute?',
     <>
-      Cosine similarity between the newest page vectors and a block of the corpus, returning the best match per row —{' '}
-      <C>2 · rows · cols · 256</C> FLOPs per job. Matches ≥ {NEURON.dupThreshold} become duplicate flags.
+      Mostly SEPIA-0 training: the forward and backward pass of the model on a batch of text the server picks, returning the gradient. The server
+      checks it, fully recomputes a share of jobs and applies accepted gradients with Adam. The second job type is dedupe: cosine similarity
+      between the newest page vectors and a block of the corpus — <C>2 · rows · cols · 256</C> FLOPs per job; matches ≥ {NEURON.dupThreshold} become
+      duplicate flags.
     </>,
   ],
   [
     'Can I cheat?',
     <>
-      Random or partial answers fail the spot-check and three failures drop the neuron. Several weaker points are open and listed plainly in{' '}
-      <Link to="/docs/neurons">08.7</Link>. Payouts go only to verified wallets and are split by INK, so extra wallets earn nothing extra.
+      Random, zero or partial answers fail the checks and three failures drop the neuron. Training INK stays pending until a full audit of your
+      gradients passes; a failed audit forfeits all pending INK. Several weaker points are open and listed plainly in{' '}
+      <Link to="/docs/neurons">08.8</Link>. Payouts go only to verified wallets and are split by INK, so extra wallets earn nothing extra.
     </>,
   ],
   [
@@ -123,7 +126,9 @@ const TECHNICAL: [string, ReactNode][] = [
   ['frontier', 'The queue of URLs to visit: one max-heap per host per arm, ordered by link priority, capped at 60,000.'],
   ['host prior', 'A fixed per-arm number (0.60–0.90) for seed hosts; 0.50 for admitted hosts. 25% of the taste score, 20% of link priority.'],
   ['mantle', 'The central process: hub, frontier, coordinator and ledger.'],
-  ['spot-check', 'Re-computing 4 random rows of a neuron’s result on the CPU before crediting INK.'],
+  ['spot-check', 'Re-computing 4 random rows of a dedupe result on the CPU before crediting INK.'],
+  ['audit', 'The server recomputing a training gradient in full from the same weights and batch. Confirms pending INK, or forfeits it.'],
+  ['pending INK', 'INK from training jobs held until the next audit of that identity passes. It does not count toward payouts until then.'],
   ['simhash', 'A 64-bit fingerprint of a page’s word 3-shingles. Within 3 bits = near-duplicate.'],
   ['payout period', 'The interval (default 12 h, 00:00 and 12:00 UTC) after which the pool is split by period INK and paid in SOL.'],
   ['verified wallet', 'A wallet that signed the plain-text sign-in message. Only verified wallets receive SOL.'],

@@ -171,13 +171,26 @@ const ZERO_CRAWL: ReturnType<CrawlerApi['stats']> = {
   agentsActive: 0, agentsTotal: 0, pagesPerMin: 0, tokensPerMin: 0, uptime: 0,
 }
 const ZERO_NEURONS: ReturnType<CoordinatorApi['stats']> = { neurons: 0, gflops: 0, jobsDone: 0, jobsVerified: 0, inkIssued: 0 }
-const EMPTY_MODEL: ModelInfo = { name: 'SEPIA-0', params: 0, arch: '—', vocab: 0, step: 0, loss: 0, val: null, corpusChars: 0, stepsPerSec: 0 }
+const EMPTY_TRAIN = { version: 0, gpuSteps: 0, serverSteps: 0, gpuSamples: 0, contributors24h: 0, audits: { ok: 0, failed: 0 }, gpuStepsPerMin: 0 }
+const EMPTY_MODEL: ModelInfo = { name: 'SEPIA-0', params: 0, arch: '—', vocab: 0, step: 0, loss: 0, val: null, corpusChars: 0, stepsPerSec: 0, ...EMPTY_TRAIN }
+
+/** ModelInfo with the training-network counters (trainer.trainStats) merged in. */
+function modelInfo(t: TrainerApi): ModelInfo {
+  const info = t.info()
+  let stats: Partial<ModelInfo> = {}
+  try {
+    stats = typeof t.trainStats === 'function' ? (t.trainStats() ?? {}) : {}
+  } catch {
+    stats = {}
+  }
+  return { ...EMPTY_TRAIN, ...info, ...stats }
+}
 const emptySectors = (): SectorInfo[] => SECTORS.map((s) => ({ id: s.id, pages: 0, tokens: 0, frontier: 0, agents: 0 }))
 
 // ─── limits ─────────────────────────────────────────────────────────────────
 
 const BODY_LIMIT = 16 * 1024
-const WS_MAX_PAYLOAD = 1024 * 1024        // inbound; job results are a few KB
+const WS_MAX_PAYLOAD = 1024 * 1024        // inbound; dedupe results are a few KB, train results ~500 KB (base64 f16 gradient)
 // Per-socket backlog caps (soft / hard) and the all-clients total come from HubLimits.
 // The soft cap (skip non-essential / snapshot messages for that client) is min(4 MB, hard / 2).
 const SLOW_CLIENT_MS = 30_000             // continuously above the soft cap this long → terminate
@@ -612,7 +625,7 @@ export function createHub(opts: HubOptions): Hub {
       recent: safe('crawler.recent', () => m.crawler.recent(60), []),
       traces: safe('crawler.traces', () => m.crawler.traces(120), []),
       loss: safe('trainer.lossHistory', () => m.trainer.lossHistory(), []),
-      model: safe('trainer.info', () => m.trainer.info(), EMPTY_MODEL),
+      model: safe('trainer.info', () => modelInfo(m.trainer), EMPTY_MODEL),
       samples: safe('trainer.samples', () => m.trainer.samples(), []),
       neurons: safe('coordinator.neurons', () => m.coordinator.neurons(), []),
     }
@@ -845,6 +858,7 @@ export function createHub(opts: HubOptions): Hub {
         case 'neuron.register':
         case 'job.request':
         case 'job.result':
+        case 'train.result':
         case 'neuron.leave':
           if (modules) {
             const m = modules
@@ -1001,7 +1015,7 @@ export function createHub(opts: HubOptions): Hub {
       uptime: Math.round((Date.now() - startedAt) / 1000),
       clients: clients.size,
       stats: buildStats(),
-      model: modules ? safe('trainer.info', () => modules!.trainer.info(), EMPTY_MODEL) : EMPTY_MODEL,
+      model: modules ? safe('trainer.info', () => modelInfo(modules!.trainer), EMPTY_MODEL) : EMPTY_MODEL,
       memory: { rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576), externalMB: Math.round((mem.external + mem.arrayBuffers) / 1048576) },
       checks: {
         ...checks,

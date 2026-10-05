@@ -56,7 +56,7 @@ import { isIP } from 'node:net'
 import { performance } from 'node:perf_hooks'
 import { randomInt } from 'node:crypto'
 import { ZONES, zoneFor } from '../../shared/protocol.ts'
-import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, Zone } from '../../shared/protocol.ts'
+import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, TrainJob, Zone } from '../../shared/protocol.ts'
 import { VEC_DIM, bestMatchesCPU } from '../../shared/vectorize.ts'
 import { f32ToB64 } from '../../shared/b64.ts'
 import type { CoordinatorApi, CoordinatorOptions, NeuronConn, PayoutLedger, PeriodSnapshotRow } from '../contracts.ts'
@@ -90,6 +90,20 @@ export const GPU_GATE_GFLOPS = 3
 export const MEASURED_MIN_JOBS = 3
 /** Highest INK bonus zone before a neuron has proven GPU-class speed. */
 export const UNMEASURED_INK_CAP: Zone = 'MESO'
+
+/** SEPIA gradient batch (sequences) per job, by job-size zone (contract 5); CPU-backend neurons get CPU_TRAIN_BATCH. */
+export const TRAIN_BATCH: Record<Zone, number> = { EPI: 256, MESO: 512, BATHY: 1024, ABYSSO: 2048, HADAL: 4096 }
+export const CPU_TRAIN_BATCH = 128
+/** A neuron's first FORCE_AUDIT_JOBS gradient results are always fully audited. */
+export const FORCE_AUDIT_JOBS = 3
+const TRAIN_JOB_TIMEOUT_MS = 60_000 // gradient jobs carry the weights on first issue: allow the download
+const TRAIN_NULL_BACKOFF_MS = 5_000 // trainer had no job (corpus too small / paused): dedupe jobs meanwhile
+// First weights download (~500 KB) per network (IPv4 /24, IPv6 /64): burst, then one per interval.
+// Stops fresh connections from turning a few hundred request bytes into the whole egress budget.
+const WEIGHTS_NET_BURST = 4
+const WEIGHTS_NET_EVERY_MS = 15_000
+const MAX_GRAD_B64 = 4 << 20        // encodeGrad of 187k params is ~0.5 MB base64
+const MAX_ESCROW_RECORDS = 200_000
 
 const MIN_JOB_GAP_MS = 120          // per-neuron minimum spacing between job issues
 const JOB_TIMEOUT_MS = 20_000       // an unanswered job counts as failed
@@ -510,6 +524,31 @@ export interface LedgerAccount {
   linkedPeriod?: number
   /** Device accounts: salted hash of the network (IPv4 /24, IPv6 /64) that last earned INK on it. */
   earnNet?: string
+  /** balance() only: gradient-job INK of this account still in escrow (not in `ink` / `periodInk`). */
+  pendingInk?: number
+}
+
+/** Escrowed gradient-job INK of one ledger account, inside an identity's escrow record. */
+export interface EscrowItem {
+  kind: LedgerAccount['kind']
+  wallet: string | null
+  label: string
+  ink: number
+  flops: number
+  jobs: number
+  /** Ledger account key (items are keyed per job: "<account>|<seq>"; legacy items are keyed by account). */
+  acct?: string
+  /** Submit sequence number of the (newest) job in this item: a passed audit releases only items up to its own. */
+  seq?: number
+}
+
+/** Per strike identity (device / wallet / ip): gradient jobs submitted and INK awaiting a full audit. */
+export interface EscrowRecord {
+  trainJobs: number
+  items: Record<string, EscrowItem>
+  lastAt: number
+  /** Submit sequence counter (gradient results received from this identity). */
+  seq?: number
 }
 
 /** Last payout period whose reset is applied to this ledger. */
@@ -522,7 +561,9 @@ export interface LedgerTotals {
   jobsDone: number         // jobs that reached a verdict (verified + failed, incl. timeouts)
   jobsVerified: number
   jobsFailed: number
-  inkIssued: number
+  inkIssued: number        // confirmed INK only (escrow excluded)
+  inkPending: number       // gradient-job INK held in escrow until the identity's next passed full audit
+  inkForfeited: number     // escrow INK cancelled by failed audits
   flopsVerified: number
   dupsFound: number        // semantic near-duplicates reported to the crawler
 }
@@ -548,12 +589,13 @@ interface LedgerFile extends LedgerSnapshot {
   version: 1
   accounts: Record<string, LedgerAccount>
   payouts?: PayoutLedgerState
+  escrow?: Record<string, EscrowRecord>
 }
 
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 
 function emptyTotals(): LedgerTotals {
-  return { jobsDone: 0, jobsVerified: 0, jobsFailed: 0, inkIssued: 0, flopsVerified: 0, dupsFound: 0 }
+  return { jobsDone: 0, jobsVerified: 0, jobsFailed: 0, inkIssued: 0, inkPending: 0, inkForfeited: 0, flopsVerified: 0, dupsFound: 0 }
 }
 
 function displayName(a: LedgerAccount): string {
@@ -565,6 +607,31 @@ interface ParsedLedger {
   totals: LedgerTotals
   accounts: Map<string, LedgerAccount>
   payouts: PayoutLedgerState
+  escrow: Map<string, EscrowRecord>
+}
+
+function parseEscrow(raw: unknown): Map<string, EscrowRecord> {
+  const out = new Map<string, EscrowRecord>()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [key, r] of Object.entries(raw as Record<string, Partial<EscrowRecord>>)) {
+    if (!r || typeof r !== 'object') continue
+    const items: Record<string, EscrowItem> = {}
+    const src = r.items && typeof r.items === 'object' ? r.items : {}
+    for (const [acct, it] of Object.entries(src as Record<string, Partial<EscrowItem>>)) {
+      if (!it || typeof it !== 'object' || !(num(it.ink) > 0)) continue
+      const kind = it.kind === 'wallet' || it.kind === 'device' ? it.kind : 'label'
+      const account = typeof it.acct === 'string' && it.acct ? it.acct : acct
+      items[acct] = { kind, wallet: typeof it.wallet === 'string' ? it.wallet : null, label: typeof it.label === 'string' ? it.label : account, ink: num(it.ink), flops: num(it.flops), jobs: num(it.jobs), acct: account, seq: Math.max(0, Math.floor(num(it.seq))) }
+    }
+    out.set(key, { trainJobs: Math.max(0, Math.floor(num(r.trainJobs))), items, lastAt: num(r.lastAt, Date.now()), seq: Math.max(0, Math.floor(num(r.seq))) })
+  }
+  return out
+}
+
+function escrowTotal(rec: EscrowRecord | undefined): number {
+  let t = 0
+  if (rec) for (const it of Object.values(rec.items)) t += it.ink
+  return t
 }
 
 /** Parse ledger.json content. Throws on anything that is not a ledger object. */
@@ -582,6 +649,8 @@ function parseLedger(raw: string): ParsedLedger {
     jobsVerified: num(t.jobsVerified),
     jobsFailed: num(t.jobsFailed),
     inkIssued: num(t.inkIssued),
+    inkPending: 0, // recomputed from the escrow below
+    inkForfeited: num(t.inkForfeited),
     flopsVerified: num(t.flopsVerified),
     dupsFound: num(t.dupsFound),
   }
@@ -630,7 +699,9 @@ function parseLedger(raw: string): ParsedLedger {
       if (acc.walletVerified === true) prev.walletVerified = true
     } else accounts.set(key, acc)
   }
-  return { totals, accounts, payouts }
+  const escrow = parseEscrow(f.escrow)
+  for (const rec of escrow.values()) totals.inkPending += escrowTotal(rec)
+  return { totals, accounts, payouts, escrow }
 }
 
 // ─── coordinator ────────────────────────────────────────────────────────────
@@ -709,6 +780,43 @@ interface Peer {
   lastIssueAt: number
   warned: boolean           // the current request was already told it is queued
   warnedAccount: boolean
+  /** CPU-backend neuron (adapter.backend 'cpu' or 'cpu-js'): CPU_TRAIN_BATCH gradient jobs. */
+  cpu: boolean
+  /** Last job.request advertised caps.train. */
+  trainCap: boolean
+  /** Last job.request said gradients run on the CPU path (caps.cpu, e.g. a browser whose GPU self-test failed). */
+  trainCpu: boolean
+  /** Weights version the neuron says it holds (caps.version). */
+  trainVersion: number | null
+  /** Outstanding gradient job (mutually exclusive with `pending`). */
+  pendingTrain: PendingTrain | null
+  /** An issueTrainJob call is in flight. */
+  issuing: boolean
+  /** The trainer had no job: serve dedupe jobs until then. */
+  trainNullUntil: number
+}
+
+interface PendingTrain {
+  id: string
+  kind: 'train'
+  version: number
+  batch: number
+  flops: number
+  zoneIdx: number
+  sizeIdx: number
+  issuedAt: number
+  sentAt: number
+  timer: NodeJS.Timeout
+}
+
+/** Who submitted a gradient (captured at submit time: a re-register must not redirect escrow). */
+interface Submitter {
+  strikeKey: string
+  account: string
+  accountKind: LedgerAccount['kind']
+  wallet: string | null
+  label: string
+  ip: string
 }
 
 /** Strike + throughput record of one identity (device / wallet / ip) or one remote IP. */
@@ -768,6 +876,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
   let totals = emptyTotals()
   let accounts = new Map<string, LedgerAccount>()
   let payoutState: PayoutLedgerState = { lastClosedId: null, lastClosedEndsAt: null }
+  let escrow = new Map<string, EscrowRecord>() // strike identity -> gradient jobs + escrowed INK
   let ledgerDirty = false
   let loadFailed = false // ledger.json exists but could not be loaded: never overwrite it
   let saving: Promise<void> | null = null
@@ -819,6 +928,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     totals = l.totals
     accounts = l.accounts
     payoutState = l.payouts
+    escrow = l.escrow
     log('info', `ledger loaded${from === ledgerPath ? '' : ` from ${path.basename(from)}`}: ${accounts.size} accounts, ${round2(totals.inkIssued)} INK issued lifetime`)
   }
 
@@ -952,7 +1062,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     const file: LedgerFile = {
       version: 1,
       updatedAt: Date.now(),
-      totals: { ...totals, inkIssued: round2(totals.inkIssued) },
+      totals: { ...totals, inkIssued: round2(totals.inkIssued), inkPending: round2(totals.inkPending), inkForfeited: round2(totals.inkForfeited) },
       leaderboard: leaderboard(),
       accounts: Object.fromEntries(
         [...accounts].map(([k, a]) => {
@@ -963,6 +1073,9 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
         }),
       ),
       payouts: { ...payoutState },
+      escrow: Object.fromEntries(
+        [...escrow].map(([k, r]) => [k, { trainJobs: r.trainJobs, lastAt: r.lastAt, seq: r.seq ?? 0, items: Object.fromEntries(Object.entries(r.items).map(([a, it]) => [a, { ...it, ink: round6(it.ink) }])) }]),
+      ),
     }
     return JSON.stringify(file, null, 1)
   }
@@ -1362,6 +1475,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       if (Date.now() - lastNeuronsAt >= 1_000) broadcastNeurons()
       sweepIdents(Date.now())
       evictIdle(Date.now())
+      sweepEscrow()
     } catch (e) {
       log('error', `heartbeat: ${(e as Error).message}`)
     }
@@ -1620,8 +1734,9 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
 
   /** Serve a waiting job.request if spacing / corpus / budgets allow, otherwise re-arm. */
   function pump(peer: Peer) {
-    if (!live(peer) || !peer.wants || peer.pending || peer.timer) return
+    if (!live(peer) || !peer.wants || peer.pending || peer.pendingTrain || peer.issuing || peer.timer) return
     const now = Date.now()
+    if (tryTrain(peer, now)) return
     const count = corpusSize()
 
     if (count < 2) {
@@ -1761,13 +1876,14 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
 
   // ── verdicts ──
 
-  function inkEvent(peer: Peer, jobId: string, ink: number, verified: boolean, reason: string) {
-    const event: InkEvent = { neuronId: peer.info.id, jobId, ink, verified, reason, ts: Date.now() }
+  function inkEvent(peer: Peer, jobId: string, ink: number, verified: boolean, reason: string, kind: 'sim' | 'train' = 'sim', status?: InkEvent['status']) {
+    const event: InkEvent = { neuronId: peer.info.id, jobId, ink, verified, reason, ts: Date.now(), kind }
+    if (status) event.status = status
     safeEmit({ t: 'ink', event })
   }
 
   /** Count a failed / abandoned job and record the strike. Returns true when a cooldown tripped. */
-  function recordFailure(peer: Peer, p: PendingJob, reason: string): { tripped: boolean; waitMs: number } {
+  function recordFailure(peer: Peer, p: { id: string; kind?: 'train' }, reason: string): { tripped: boolean; waitMs: number } {
     const now = Date.now()
     peer.info.failed++
     totals.jobsDone++
@@ -1775,7 +1891,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     const acc = accounts.get(peer.account)
     if (acc) acc.failed++
     markDirty()
-    inkEvent(peer, p.id, 0, false, reason)
+    inkEvent(peer, p.id, 0, false, reason, p.kind ?? 'sim')
 
     peer.rampIdx = Math.max(0, peer.rampIdx - 1)
     const id = identOf(idents, peer.strikeKey)
@@ -1810,7 +1926,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     return { tripped, waitMs: Math.max(0, coolingUntil(peer.strikeKey, peer.ip, peer.conn.id, peer.account) - now) }
   }
 
-  function fail(peer: Peer, p: PendingJob, reason: string) {
+  function fail(peer: Peer, p: { id: string; kind?: 'train' }, reason: string) {
     const r = recordFailure(peer, p, reason)
     if (!r.tripped) return
     const secs = Math.ceil(r.waitMs / 1000)
@@ -1821,7 +1937,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
   }
 
   /** Update the identity's measured throughput and the job-size ramp after a verified job. */
-  function measure(peer: Peer, p: PendingJob, receivedAt: number) {
+  function measure(peer: Peer, p: { flops: number; sentAt: number; sizeIdx: number }, receivedAt: number, flopsAt: (idx: number) => number = flopsForZone) {
     const id = identOf(idents, peer.strikeKey)
     const m = measuredGflops(p.flops, receivedAt - p.sentAt)
     id.ewma = id.measured === 0 ? m : EWMA_KEEP * id.ewma + (1 - EWMA_KEEP) * m
@@ -1831,7 +1947,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       id.bigMeasured++
     }
     id.lastAt = receivedAt
-    const predictMs = (idx: number) => flopsForZone(idx) / (Math.max(id.ewma, 1e-6) * 1e6)
+    const predictMs = (idx: number) => flopsAt(idx) / (Math.max(id.ewma, 1e-6) * 1e6)
     if (p.sizeIdx >= peer.rampIdx && peer.rampIdx < peer.claimedIdx && predictMs(peer.rampIdx + 1) < RAMP_UP_BUDGET_MS) peer.rampIdx++
     else if (peer.rampIdx > 0 && predictMs(peer.rampIdx) > RAMP_DOWN_BUDGET_MS) peer.rampIdx--
     refreshInfo(peer)
@@ -1944,6 +2060,376 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     verifyBudget.take(performance.now() - t0)
   }
 
+  // ── SEPIA gradient jobs ──
+  //
+  // A neuron advertising caps.train gets gradient jobs from the trainer (batch per job-size zone,
+  // contract 5); dedupe jobs remain the fallback whenever the trainer has none. Gradient INK goes
+  // to an escrow keyed by the strike identity and reaches the ledger (lifetime INK, periodInk,
+  // leaderboard, payouts) only when that identity's next full audit passes; a failed audit
+  // forfeits the whole escrow and counts as a strike. The first FORCE_AUDIT_JOBS results of an
+  // identity are always fully audited.
+
+  /** Trainer-side neuron key: identity + connection (weights held and jobs outstanding are per connection). */
+  function trainKey(strikeKey: string, connId: string): string {
+    return `${hid('ident', strikeKey)}#${connId}`
+  }
+
+  function trainBatchFor(peer: Peer, sizeIdx: number): number {
+    return peer.cpu || peer.trainCpu ? CPU_TRAIN_BATCH : (TRAIN_BATCH[zoneAt(sizeIdx)] ?? TRAIN_BATCH.EPI)
+  }
+
+  function escrowOf(strikeKey: string): EscrowRecord {
+    let rec = escrow.get(strikeKey)
+    if (!rec) {
+      rec = { trainJobs: 0, items: {}, lastAt: Date.now() }
+      escrow.set(strikeKey, rec)
+    }
+    return rec
+  }
+
+  /** Bound the escrow map: drop the oldest records that hold no INK. */
+  function sweepEscrow() {
+    if (escrow.size <= MAX_ESCROW_RECORDS) return
+    const empty = [...escrow].filter(([, r]) => !Object.keys(r.items).length).sort((x, y) => x[1].lastAt - y[1].lastAt)
+    let n = escrow.size - MAX_ESCROW_RECORDS
+    for (const [k] of empty) {
+      if (n-- <= 0) break
+      escrow.delete(k)
+    }
+    markDirty()
+  }
+
+  function validTrainJob(job: unknown): job is TrainJob {
+    if (!job || typeof job !== 'object') return false
+    const j = job as Partial<TrainJob>
+    return (
+      typeof j.id === 'string' && j.id.length > 0 && j.kind === 'train' && typeof j.version === 'number' &&
+      (j.weights === null || typeof j.weights === 'string') && typeof j.x === 'string' && typeof j.y === 'string' &&
+      typeof j.batch === 'number' && j.batch > 0 && typeof j.flops === 'number' && Number.isFinite(j.flops)
+    )
+  }
+
+  /**
+   * Gradient path of pump(): returns true when it took over the request (a job is being fetched
+   * from the trainer, or the request was re-armed for pacing / budgets). False → dedupe path.
+   */
+  /** Per-network token bucket for first weights downloads. */
+  const weightsNet = new Map<string, { tokens: number; at: number }>()
+  function weightsTokens(ip: string, now: number): { tokens: number; at: number } {
+    const k = accountNetKey(ip)
+    let b = weightsNet.get(k)
+    if (!b) {
+      b = { tokens: WEIGHTS_NET_BURST, at: now }
+      weightsNet.set(k, b)
+      if (weightsNet.size > 20_000) {
+        const first = weightsNet.keys().next().value
+        if (first !== undefined) weightsNet.delete(first)
+      }
+    }
+    b.tokens = Math.min(WEIGHTS_NET_BURST, b.tokens + (now - b.at) / WEIGHTS_NET_EVERY_MS)
+    b.at = now
+    return b
+  }
+
+  function tryTrain(peer: Peer, now: number): boolean {
+    const tr = opts.trainer
+    if (!tr || !peer.trainCap || now < peer.trainNullUntil) return false
+    const notBefore = peer.lastIssueAt + MIN_JOB_GAP_MS
+    if (notBefore > now) {
+      schedule(peer, notBefore - now)
+      return true
+    }
+    // No credit possible (ledger full / new-account rate): the dedupe path tells the neuron why.
+    if (!accounts.has(peer.account) && !canCreateAccount(peer.ip, now)) return false
+    let backlog = 0
+    try {
+      backlog = peer.conn.buffered?.() ?? 0
+    } catch {
+      backlog = 0
+    }
+    if (backlog > MAX_SEND_BACKLOG || verifyBudget.level() < 0) {
+      schedule(peer, BUDGET_RETRY_MS + randomInt(BUDGET_RETRY_MS))
+      return true
+    }
+    const level = issueBytes.level()
+    if (level <= 0) {
+      const refillMs = (-level / limits.issueBytesPerSec) * 1000
+      schedule(peer, Math.min(MAX_BUDGET_WAIT_MS, Math.max(BUDGET_RETRY_MS, refillMs)) + randomInt(BUDGET_RETRY_MS))
+      return true
+    }
+    if (peer.trainVersion === null) {
+      const wb = weightsTokens(peer.ip, now)
+      if (wb.tokens < 1) {
+        // This network fetched weights recently: dedupe jobs until a token refills.
+        peer.trainNullUntil = now + Math.ceil((1 - wb.tokens) * WEIGHTS_NET_EVERY_MS)
+        return false
+      }
+    }
+    const sizeIdx = Math.min(peer.claimedIdx, peer.rampIdx)
+    const batch = trainBatchFor(peer, sizeIdx)
+    const zoneIdx = bonusIdx(peer)
+    const haveVersion = peer.trainVersion
+    peer.issuing = true
+    const giveUp = () => {
+      peer.trainNullUntil = Date.now() + TRAIN_NULL_BACKOFF_MS
+      if (live(peer)) pump(peer)
+    }
+    Promise.resolve()
+      .then(() => tr.issueTrainJob({ neuronKey: trainKey(peer.strikeKey, peer.conn.id), batch, haveVersion }))
+      .then(
+        (job) => {
+          peer.issuing = false
+          if (!live(peer) || !peer.wants || peer.pending || peer.pendingTrain) return
+          if (!validTrainJob(job)) {
+            if (job) log('error', 'trainer.issueTrainJob returned a malformed job')
+            giveUp()
+            return
+          }
+          issueTrain(peer, job, sizeIdx, zoneIdx)
+        },
+        (e) => {
+          peer.issuing = false
+          log('error', `trainer.issueTrainJob failed: ${(e as Error)?.message ?? e}`)
+          giveUp()
+        },
+      )
+      .catch((e) => log('error', `train issue: ${(e as Error)?.message ?? e}`))
+    return true
+  }
+
+  function issueTrain(peer: Peer, job: TrainJob, sizeIdx: number, zoneIdx: number) {
+    const now = Date.now()
+    const timer = setTimeout(() => onTrainTimeout(peer, job.id), TRAIN_JOB_TIMEOUT_MS)
+    timer.unref?.()
+    const pending: PendingTrain = { id: job.id, kind: 'train', version: job.version, batch: job.batch, flops: Math.max(0, job.flops), zoneIdx, sizeIdx, issuedAt: now, sentAt: now, timer }
+    peer.pendingTrain = pending
+    peer.wants = false
+    peer.warned = false
+    peer.warnedAccount = false
+    peer.lastIssueAt = now
+    peer.info.jobs++
+    const acc = accounts.get(peer.account)
+    if (acc) {
+      acc.jobs++
+      acc.lastSeen = now
+      markDirty()
+    }
+    // Egress: the real payload bytes on the wire (weights only when the neuron lacks the version).
+    issueBytes.take((job.weights?.length ?? 0) + job.x.length + job.y.length)
+    if (job.weights) weightsTokens(peer.ip, now).tokens -= 1
+    pending.sentAt = Date.now()
+    safeSend(peer.conn, { t: 'job', job })
+    neuronsChanged()
+  }
+
+  function onTrainTimeout(peer: Peer, jobId: string) {
+    try {
+      if (!live(peer) || peer.pendingTrain?.id !== jobId) return
+      const p = peer.pendingTrain
+      peer.pendingTrain = null
+      fail(peer, p, `gradient job timed out after ${TRAIN_JOB_TIMEOUT_MS / 1000} s`)
+      pump(peer)
+    } catch (e) {
+      log('error', `train timeout handler: ${(e as Error).message}`)
+    }
+  }
+
+  /** Move an account's escrowed INK into the ledger (same rules as a verified dedupe job). */
+  function creditEscrowItem(key: string, it: EscrowItem, ip: string, now: number): LedgerAccount | null {
+    let a = accounts.get(key)
+    if (!a && it.ink >= MIN_ACCOUNT_INK) {
+      if (!canCreateAccount(ip, now)) return null
+      a = { key, kind: it.kind, wallet: it.wallet, label: it.label, ink: 0, flops: 0, jobs: 0, verified: 0, failed: 0, firstSeen: now, lastSeen: now }
+      if (it.kind === 'wallet') a.walletVerified = true
+      accounts.set(key, a)
+      newAccounts.add(accountNetKey(ip), now)
+    }
+    if (!a) return null
+    a.verified += it.jobs
+    a.ink += it.ink
+    a.periodInk = round6((a.periodInk ?? 0) + it.ink)
+    if (a.kind === 'device') a.earnNet = hid('net', accountNetKey(ip))
+    a.flops += it.flops
+    a.lastSeen = now
+    return a
+  }
+
+  /** Bound an escrow record's item count: merge per account (merged seq = newest, so release stays conservative). */
+  function compactEscrow(rec: EscrowRecord) {
+    const keys = Object.keys(rec.items)
+    if (keys.length <= 256) return
+    const merged: Record<string, EscrowItem> = {}
+    for (const k of keys) {
+      const it = rec.items[k]
+      const acct = it.acct ?? k
+      const m = merged[acct]
+      if (!m) merged[acct] = { ...it, acct }
+      else {
+        m.ink += it.ink
+        m.flops += it.flops
+        m.jobs += it.jobs
+        m.seq = Math.max(m.seq ?? 0, it.seq ?? 0)
+        m.label = it.label
+      }
+    }
+    rec.items = {}
+    for (const [acct, it] of Object.entries(merged)) rec.items[`${acct}|${it.seq ?? 0}`] = it
+  }
+
+  /**
+   * The identity passed a full audit: escrow items submitted up to (and including) the audited
+   * job become confirmed INK. Items submitted after it (possibly while it was being audited)
+   * wait for a later audit. Returns the INK released.
+   */
+  function confirmEscrow(peer: Peer, who: Submitter, jobId: string, now: number, uptoSeq: number): number {
+    const rec = escrow.get(who.strikeKey)
+    if (!rec) return 0
+    let total = 0
+    let jobs = 0
+    for (const [key, it] of Object.entries(rec.items)) {
+      if ((it.seq ?? 0) > uptoSeq) continue
+      const acct = it.acct ?? key
+      const acc = creditEscrowItem(acct, it, who.ip, now)
+      total += it.ink
+      jobs += it.jobs
+      delete rec.items[key]
+      issuance.write({ ts: now, ev: 'confirm', jobId, acct: hid('acct', acct), kind: it.kind, dev: hid('ident', who.strikeKey), ink: round6(it.ink), jobs: it.jobs, flops: it.flops, credited: acc !== null })
+    }
+    rec.lastAt = now
+    totals.inkPending = Math.max(0, totals.inkPending - total)
+    totals.inkIssued += total
+    if (peers.get(peer.conn.id) === peer) peer.info.ink += total
+    markDirty()
+    void jobs
+    return total
+  }
+
+  /** A full audit failed: the identity's escrow is forfeited. Returns the INK forfeited. */
+  function forfeitEscrow(peer: Peer, who: Submitter, jobId: string, reason: string, now: number): number {
+    const rec = escrow.get(who.strikeKey)
+    const total = escrowTotal(rec)
+    if (!rec || !(total > 0)) return 0
+    for (const [key, it] of Object.entries(rec.items)) {
+      issuance.write({ ts: now, ev: 'forfeit', jobId, acct: hid('acct', it.acct ?? key), kind: it.kind, dev: hid('ident', who.strikeKey), ink: round6(it.ink), jobs: it.jobs })
+    }
+    rec.items = {}
+    rec.lastAt = now
+    totals.inkPending = Math.max(0, totals.inkPending - total)
+    totals.inkForfeited += total
+    markDirty()
+    inkEvent(peer, jobId, round2(total), false, `escrow forfeited: ${reason}`, 'train', 'forfeited')
+    return total
+  }
+
+  function onTrainResult(peer: Peer, raw: unknown) {
+    const receivedAt = Date.now()
+    const p = peer.pendingTrain
+    const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined
+    const tr = opts.trainer
+    if (!p || !tr || id !== p.id) {
+      safeSend(peer.conn, { t: 'error', msg: 'unknown or expired job' })
+      return
+    }
+    peer.pendingTrain = null
+    clearTimeout(p.timer)
+    const r = raw as { grad?: unknown; loss?: unknown; ms?: unknown }
+    let err: string | null = null
+    if (typeof r.grad !== 'string' || !r.grad.length) err = 'grad must be a base64 string'
+    else if (r.grad.length > MAX_GRAD_B64) err = 'grad payload too large'
+    else if (!/^[A-Za-z0-9+/]+={0,2}$/.test(r.grad)) err = 'grad is not base64'
+    else if (typeof r.loss !== 'number' || !Number.isFinite(r.loss) || r.loss < 0) err = 'loss must be a finite non-negative number'
+    else if (r.ms !== undefined && (typeof r.ms !== 'number' || !Number.isFinite(r.ms) || r.ms < 0)) err = 'ms must be a non-negative number'
+    if (err) {
+      fail(peer, p, `malformed gradient result: ${err}`)
+      return
+    }
+    const grad = new Uint8Array(Buffer.from(r.grad as string, 'base64'))
+    const who: Submitter = { strikeKey: peer.strikeKey, account: peer.account, accountKind: peer.accountKind, wallet: peer.info.wallet, label: peer.info.label, ip: peer.ip }
+    const rec = escrowOf(who.strikeKey)
+    const forceAudit = rec.trainJobs < FORCE_AUDIT_JOBS
+    rec.trainJobs++
+    rec.seq = (rec.seq ?? 0) + 1
+    const seq = rec.seq
+    rec.lastAt = receivedAt
+    markDirty()
+    const ms = typeof r.ms === 'number' ? Math.round(r.ms) : receivedAt - p.sentAt
+    Promise.resolve()
+      .then(() => tr.submitTrainResult({ neuronKey: trainKey(who.strikeKey, peer.conn.id), jobId: p.id, grad, loss: r.loss as number, forceAudit }))
+      .then(
+        (v) => onTrainVerdict(peer, p, who, v, ms, receivedAt, seq),
+        (e) => {
+          log('error', `trainer.submitTrainResult failed: ${(e as Error)?.message ?? e}`)
+          inkEvent(peer, p.id, 0, false, 'gradient not scored: server error (no strike)', 'train')
+        },
+      )
+      .catch((e) => log('error', `train verdict: ${(e as Error)?.stack ?? e}`))
+  }
+
+  type TrainVerdict = Awaited<ReturnType<NonNullable<CoordinatorOptions['trainer']>['submitTrainResult']>>
+
+  function onTrainVerdict(peer: Peer, p: PendingTrain, who: Submitter, v: TrainVerdict, ms: number, receivedAt: number, seq: number) {
+    const now = Date.now()
+    const verdict = v && typeof v === 'object' ? v.verdict : undefined
+    const reason = typeof v?.reason === 'string' ? v.reason.slice(0, 200) : ''
+    // INK only for work the trainer actually verified: its verdict carries the FLOPs it checked.
+    const flops = typeof v?.flops === 'number' && Number.isFinite(v.flops) && v.flops > 0 ? Math.min(v.flops, p.flops > 0 ? p.flops : v.flops) : 0
+    if ((verdict === 'applied' || verdict === 'audited' || verdict === 'stale') && !(flops > 0)) {
+      // Expired / unknown job, base weights dropped, trainer restarting, audit queue full: not scored.
+      if (verdict !== 'stale') log('error', `trainer verdict '${verdict}' without FLOPs for ${p.id}; not credited`)
+      inkEvent(peer, p.id, 0, false, `gradient not scored: ${reason || 'job expired'} (no strike)`, 'train')
+      return
+    }
+    if (verdict === 'applied' || verdict === 'audited' || verdict === 'stale') {
+      const audited = verdict === 'audited' || (verdict === 'stale' && v.audited === true)
+      const ink = inkFor(flops, p.zoneIdx)
+      peer.info.verified++
+      const id = identOf(idents, who.strikeKey)
+      id.fails = 0
+      id.lastAt = now
+      const ipi = ipStrikes.get(who.ip)
+      if (ipi) ipi.fails = 0
+      totals.jobsDone++
+      totals.jobsVerified++
+      totals.flopsVerified += flops
+      totals.inkPending += ink
+      const rec = escrowOf(who.strikeKey)
+      rec.items[`${who.account}|${seq}`] = { kind: who.accountKind, wallet: who.wallet, label: who.label, ink, flops, jobs: 1, acct: who.account, seq }
+      compactEscrow(rec)
+      rec.lastAt = now
+      issuance.write({
+        ts: now, ev: 'escrow', jobId: p.id, acct: hid('acct', who.account), kind: who.accountKind, dev: hid('ident', who.strikeKey),
+        ip: hid('ip', who.ip), net: hid('net', accountNetKey(who.ip)), zone: zoneAt(p.zoneIdx), size: zoneAt(p.sizeIdx),
+        batch: p.batch, version: p.version, flops, ink, verdict, audited, rttMs: Math.max(0, receivedAt - p.sentAt),
+      })
+      markDirty()
+      const what = verdict === 'stale' ? 'gradient verified · base too old to apply' : audited ? 'gradient fully audited · applied' : 'gradient checked · applied'
+      const base = `${what} · B ${p.batch} · v${p.version} · ${fmtFlops(flops)} · ${ms} ms`
+      if (audited) {
+        const released = confirmEscrow(peer, who, p.id, now, seq)
+        inkEvent(peer, p.id, ink, true, base, 'train', 'confirmed')
+        const prior = round2(released - ink)
+        if (prior > 0) inkEvent(peer, p.id, prior, true, `escrow released by full audit: ${prior} INK from earlier gradient jobs`, 'train', 'confirmed')
+      } else {
+        inkEvent(peer, p.id, ink, true, `${base} · held in escrow until the next full audit`, 'train', 'pending')
+      }
+      if (peers.get(peer.conn.id) === peer) {
+        const batchAt = (idx: number) => p.flops * (trainBatchFor(peer, idx) / Math.max(1, p.batch))
+        measure(peer, { flops, sentAt: p.sentAt, sizeIdx: p.sizeIdx }, receivedAt, batchAt)
+      }
+      neuronsChanged()
+      return
+    }
+    if (verdict === 'audit-failed') {
+      forfeitEscrow(peer, who, p.id, reason || 'full audit failed', now)
+      if (peers.get(peer.conn.id) === peer) fail(peer, p, /^full audit failed/.test(reason) ? reason : `full audit failed: ${reason}`)
+      else recordFailure(peer, p, /^full audit failed/.test(reason) ? reason : `full audit failed: ${reason}`)
+      return
+    }
+    const why = verdict === 'rejected' ? `gradient rejected: ${reason}` : 'gradient rejected: no verdict'
+    if (peers.get(peer.conn.id) === peer) fail(peer, p, why)
+    else recordFailure(peer, p, why)
+  }
+
   // ── registration ──
 
   function kick(peer: Peer, msg: string) {
@@ -1966,13 +2452,19 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     if (!peer) return false
     if (peer.timer) clearTimeout(peer.timer)
     const p = peer.pending
+    const pt = peer.pendingTrain
     peer.timer = null
     peer.pending = null
+    peer.pendingTrain = null
     peer.wants = false
     peers.delete(connId)
     if (p) {
       settle(p, false)
       if (abandoned) recordFailure(peer, p, abandoned)
+    }
+    if (pt) {
+      clearTimeout(pt.timer)
+      if (abandoned) recordFailure(peer, pt, abandoned)
     }
     const acc = accounts.get(peer.account)
     if (acc) {
@@ -2047,6 +2539,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       existing.strikeKey = strikeKey
       existing.claimed = claimed
       existing.claimedIdx = claimedIdx
+      existing.cpu = (adapter?.backend?.toLowerCase() ?? '').startsWith('cpu')
       existing.info = { ...existing.info, label, kind, wallet }
       refreshInfo(existing)
       const moved = wallet && device ? linkDevice(device, wallet, ip, now) : 0
@@ -2114,6 +2607,13 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       lastIssueAt: 0,
       warned: false,
       warnedAccount: false,
+      cpu: (adapter?.backend?.toLowerCase() ?? '').startsWith('cpu'),
+      trainCap: false,
+      trainCpu: false,
+      trainVersion: null,
+      pendingTrain: null,
+      issuing: false,
+      trainNullUntil: 0,
     }
     identOf(idents, strikeKey).lastAt = now
     refreshInfo(peer)
@@ -2144,7 +2644,12 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
             safeSend(conn, { t: 'error', msg: 'register as a neuron first (neuron.register)' })
             return
           }
-          if (peer.pending) return // one job at a time; the outstanding one is still valid
+          const caps = (msg as { caps?: unknown }).caps as { train?: unknown; version?: unknown; cpu?: unknown } | undefined
+          peer.trainCap = !!caps && typeof caps === 'object' && caps.train === true
+          peer.trainCpu = !!caps && typeof caps === 'object' && caps.cpu === true
+          const v = caps && typeof caps === 'object' ? caps.version : null
+          peer.trainVersion = typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null
+          if (peer.pending || peer.pendingTrain) return // one job at a time; the outstanding one is still valid
           if (!peer.wants) {
             peer.wants = true
             peer.requestedAt = Date.now()
@@ -2159,6 +2664,15 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
             return
           }
           onResult(peer, (msg as { result?: unknown }).result)
+          return
+        }
+        case 'train.result': {
+          const peer = peers.get(conn.id)
+          if (!peer) {
+            safeSend(conn, { t: 'error', msg: 'register as a neuron first (neuron.register)' })
+            return
+          }
+          onTrainResult(peer, (msg as { result?: unknown }).result)
           return
         }
         case 'neuron.leave':
@@ -2204,8 +2718,10 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     for (const p of peers.values()) {
       if (p.timer) clearTimeout(p.timer)
       if (p.pending) settle(p.pending, false)
+      if (p.pendingTrain) clearTimeout(p.pendingTrain.timer)
       p.timer = null
       p.pending = null
+      p.pendingTrain = null
     }
     if (saving) await saving
     await saveLedger(true)
@@ -2219,19 +2735,22 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     stats,
     stop,
     flushSync,
-    ledger: () => ({ updatedAt: Date.now(), totals: { ...totals, inkIssued: round2(totals.inkIssued) }, leaderboard: leaderboard() }),
+    ledger: () => ({ updatedAt: Date.now(), totals: { ...totals, inkIssued: round2(totals.inkIssued), inkPending: round2(totals.inkPending), inkForfeited: round2(totals.inkForfeited) }, leaderboard: leaderboard() }),
     balance: (walletOrKey: string) => {
       const q = typeof walletOrKey === 'string' ? walletOrKey.trim() : ''
       if (!q) return null
       const evm = EVM_ADDR_RE.test(q) ? q.toLowerCase() : null
       const a = accounts.get(q) ?? accounts.get(`wallet:${evm ?? q}`)
       if (!a) return null
+      let pendingInk = 0
+      for (const r of escrow.values()) for (const [k, it] of Object.entries(r.items)) if ((it.acct ?? k) === a.key) pendingInk += it.ink
       const { linkedTo: _l, linkedPeriod: _p, earnNet: _n, ...pub } = a
       void _l
       void _p
       void _n
       const out: LedgerAccount = { ...pub, key: publicKey(a.key), ink: round2(a.ink) }
       if (out.periodInk !== undefined) out.periodInk = round6(out.periodInk)
+      if (pendingInk > 0) out.pendingInk = round2(pendingInk)
       return out
     },
     limits: () => ({ ...limits }),

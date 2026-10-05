@@ -41,12 +41,12 @@ const TOC: [string, string][] = [
 const TERMS: [string, string][] = [
   ['Neuron', 'a GPU connected to LUSCA (yours, through this browser tab or the desktop app).'],
   ['Tier', 'your GPU’s class (EPI, MESO, BATHY, ABYSSO, HADAL), set by a 10-second benchmark. Deeper tier = bigger jobs + a bigger INK bonus.'],
-  ['INK', 'points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets.'],
+  ['INK', 'points for verified GPU work. Training INK is held as pending until an audit of your gradients passes. Each payout period, the payout pool is split by confirmed INK and paid in SOL to verified wallets.'],
 ]
 
 function connText(conn: string): string {
   const srv = serverState(conn)
-  if (srv === 'live') return 'server live · every job spot-checked'
+  if (srv === 'live') return 'server live · every result checked'
   if (srv === 'connecting') return 'connecting to the LUSCA server…'
   return UNREACHABLE_TEXT
 }
@@ -98,8 +98,9 @@ export default function Node() {
                 <span>Earn INK.</span>
               </h1>
               <p className="nd-lede-hero">
-                Your GPU runs near-duplicate checks on the corpus LUSCA ingests. Every job the server verifies earns INK, and each payout period the payout pool
-                is split by INK and paid in SOL to verified wallets.
+                Your GPU trains SEPIA, the language model LUSCA builds from the pages it collects. It computes training gradients on batches the server picks;
+                the server checks each one and merges it into the model. Verified work earns INK, and each payout period the payout pool is split by confirmed
+                INK and paid in SOL to verified wallets.
               </p>
               <div className="nd-actions nd-cta">
                 <StartButton />

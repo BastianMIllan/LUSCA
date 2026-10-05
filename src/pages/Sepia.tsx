@@ -5,6 +5,7 @@ import { Samples } from '@/components/sepia/Samples'
 import { Dataset } from '@/components/sepia/Dataset'
 import { Architecture } from '@/components/sepia/Architecture'
 import { Roadmap } from '@/components/sepia/Roadmap'
+import { Distributed } from '@/components/sepia/Distributed'
 import { HP, LN_VOCAB, MIN_CORPUS, fmtSci, lrAt } from '@/components/sepia/model'
 import { useLossHistory } from '@/components/sepia/history'
 import { useSampled } from '@/lib/hooks'
@@ -32,10 +33,12 @@ export default function Sepia() {
   const trained = live && model.step > 0 && model.loss > 0
   const ppl = trained ? Math.exp(model.loss) : null
   const params = model.params
+  const gpuRate = (model as unknown as { gpuStepsPerMin?: number }).gpuStepsPerMin
+  const gpuActive = typeof gpuRate === 'number' && gpuRate > 0
 
   const mode =
     conn === 'live'
-      ? { tag: 'LIVE', text: model.step > 0 ? 'training now on the LUSCA server' : 'online · waiting for corpus', led: 'on pulse' }
+      ? { tag: 'LIVE', text: model.step > 0 ? (gpuActive ? 'training now · connected GPUs and the server CPU' : 'training now on the LUSCA server CPU') : 'online · waiting for corpus', led: 'on pulse' }
       : conn === 'unreachable'
         ? { tag: 'OFFLINE', text: 'Can’t reach the LUSCA server — reconnecting…', led: '' }
         : { tag: 'CONNECTING', text: 'reaching the coordinator', led: 'white pulse' }
@@ -58,11 +61,15 @@ export default function Sepia() {
             <h1 className="display sp-title">
               SEPIA<span className="sp-dash">-</span>0
             </h1>
-            <p className="sp-lede">SEPIA is a small character-level language model trained on every page the agents keep. Watch it train and try it.</p>
+            <p className="sp-lede">
+              SEPIA is a small character-level language model trained on every page the agents keep. Connected GPUs compute its training gradients;
+              the server audits them and applies the accepted ones. Watch it train and try it.
+            </p>
             <OnThisPage
               className="sp-otp"
               links={[
                 { id: 'sp-progress', label: 'Training progress' },
+                { id: 'sp-dist', label: 'Distributed training' },
                 { id: 'sp-try', label: 'Try it' },
                 { id: 'sp-data', label: 'What it has read' },
                 { id: 'sp-arch', label: 'How it’s built' },
@@ -95,7 +102,7 @@ export default function Sepia() {
           <Tile label="validation loss" value={live ? (lastVal ?? null) : null} fmt={(v) => v.toFixed(3)} sub={lastVal != null && trained ? `gap ${lastVal - model.loss >= 0 ? '+' : '−'}${Math.abs(lastVal - model.loss).toFixed(3)}` : `every ${HP.valEvery} steps`} />
           <Tile label="parameters" value={live ? params || null : null} fmt={(v) => fmtInt(v)} sub={params ? `${fmtInt((params * 4) / 1024)} KB of float32` : 'awaiting trainer'} />
           <Tile label="text collected" value={live ? model.corpusChars : null} fmt={(v) => fmtCompact(v)} unit="ch" sub={model.corpusChars >= MIN_CORPUS ? 'kept pages, as text' : !live ? 'server not connected' : model.step > 0 ? 'not reported by the server' : `needs ${fmtCompact(MIN_CORPUS, 0)} to start`} />
-          <Tile label="steps / sec" value={live ? model.stepsPerSec || null : null} fmt={(v) => v.toFixed(1)} sub={`batch ${HP.batch} · cpu`} />
+          <Tile label="steps / sec" value={live ? model.stepsPerSec || null : null} fmt={(v) => v.toFixed(1)} sub={`server CPU · batch ${HP.batch}`} />
           <Tile label="characters read" value={live ? seen : null} fmt={(v) => fmtCompact(v)} sub={epochs > 0 ? `${epochs < 10 ? epochs.toFixed(2) : epochs.toFixed(0)} passes over the text` : 'one prediction per char'} />
         </div>
       </header>
@@ -107,6 +114,14 @@ export default function Sepia() {
         <div className="sp-sub">
           <Samples />
         </div>
+      </Section>
+
+      <Section
+        id="sp-dist"
+        title="Distributed training"
+        kicker="Who computed the steps. GPU neurons send gradients for batches the server picks; the server CPU trains in between and audits."
+      >
+        <Distributed />
       </Section>
 
       <Section id="sp-try" title="Try it" kicker="SEPIA is a small character-level model with a 16-character context and no tokenizer. Enter a prompt and it continues it, one character at a time.">
@@ -127,7 +142,7 @@ export default function Sepia() {
 
       <NextStep
         className="sp-next"
-        text="Today your GPU earns INK by checking pages for duplicates; bigger SEPIA models are planned to train on connected GPUs. No install, no account."
+        text="Connect your GPU and it computes SEPIA training gradients on batches the server picks. Audited results are applied to the model and earn INK. No install, no account."
         secondary={{ to: '/earn', label: 'How rewards work' }}
       />
     </div>

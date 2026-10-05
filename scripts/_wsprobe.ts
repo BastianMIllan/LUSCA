@@ -145,7 +145,8 @@ async function main() {
   async function getJob(): Promise<SimJob | null> {
     send({ t: 'job.request' })
     const m = await waitFor<Extract<ServerMsg, { t: 'job' }>>((x) => x.t === 'job', 15_000)
-    return m?.job ?? null
+    const j = m?.job ?? null
+    return j && j.kind !== 'train' ? j : null
   }
   const inkFor = (jobId: string) => waitFor<Extract<ServerMsg, { t: 'ink' }>>((m) => m.t === 'ink' && m.event.jobId === jobId, 10_000)
 

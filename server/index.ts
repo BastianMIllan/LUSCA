@@ -428,6 +428,7 @@ async function main() {
       crawler,
       emit: hub.emit,
       dataDir: DATA_DIR,
+      trainer, // SEPIA gradient jobs for neurons advertising caps.train
       log: (level, msg) => {
         noteCoordinatorLog(msg)
         log[level]('neurons', msg)

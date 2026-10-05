@@ -8,12 +8,13 @@
     "dev:web": "vite",
     "dev:server": "tsx watch --clear-screen=false server/index.ts",
     "server": "tsx server/index.ts",
-    "build": "tsc -b && vite build",
-    "start": "vite build && tsx server/index.ts",
+    "build": "tsc -b && vite build && node scripts/build-neuron.mjs",
+    "build:neuron": "node scripts/build-neuron.mjs",
+    "start": "vite build && node scripts/build-neuron.mjs && tsx server/index.ts",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "tsx server/neurons/_test.ts && tsx server/auth/_test.ts && tsx server/payouts/_test.ts"
+    "test": "tsx server/neurons/_test.ts && tsx server/auth/_test.ts && tsx server/payouts/_test.ts && tsx shared/sepia/_test.ts && tsx server/trainer/_smoke.ts --gpu"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.0",

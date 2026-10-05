@@ -17,10 +17,16 @@
  *          the wallet sign-in token (src/lib/wallet.ts) and is the only thing
  *          that links the neuron's INK to a wallet)
  *          → 'neuron.ok' gives our neuronId
- *        loop: job.request → 'job' (SimJob, base64 Float32 vectors)
- *              → SimKernel.run on the GPU (near-ties re-scored on the CPU so
- *                indices match bestMatchesCPU; 1 row self-checked on CPU)
- *              → job.result → wait for our 'ink' event (≤ 3 s) → repeat.
+ *        before the first job: SEPIA trainer self-test (GPU gradient vs the
+ *          shared/sepia reference on a fixed batch); a mismatch → CPU path.
+ *        loop: job.request {caps:{train:true, version:<held weights>}} → 'job'
+ *              TrainJob → decode weights (f16, cached by version) + x/y →
+ *                gradient of the mean cross-entropy (GPU trainer or CPU
+ *                lossAndGrad) → encodeGrad → train.result → 'ink' event
+ *                (status pending = escrow until the next full audit passes)
+ *              SimJob (dedupe, secondary) → SimKernel.run on the GPU
+ *                (near-ties re-scored on the CPU; 1 row self-checked on CPU)
+ *                → job.result → wait for our 'ink' event (≤ 3 s) → repeat.
  *        'corpus warming up' → the coordinator keeps our request queued; we
  *        wait for the pushed job. Other {t:'error'}s → exponential backoff
  *        (or the coordinator's "retry in N s" hint).
@@ -53,6 +59,13 @@ import { cpuBenchmark, runBenchmark } from './bench'
 import type { BenchProgress, BenchResult } from './bench'
 import { SimKernel, pickRows, simCPU, spotCheck } from './simkernel'
 import type { SimRun, SpotCheck } from './simkernel'
+import { computeGrad, decodeTrainJob, destroyGpuTrainer, dropWeights, heldVersion, prepareGpuTrainer } from './training'
+import type { TrainBackend, TrainJobWire, TrainSelfTest } from './training'
+
+/** Any job the coordinator can assign (SimJob = dedupe, TrainJob = SEPIA gradients). */
+type AnyJob = SimJob | TrainJobWire
+/** InkEvent with the training fields (kind/status) the protocol adds. */
+type InkEv = InkEvent & { kind?: 'sim' | 'train'; status?: 'confirmed' | 'pending' | 'forfeited' }
 
 // ─── public types ─────────────────────────────────────────────────────────
 
@@ -103,8 +116,41 @@ export interface NeuronHistoryPoint {
   id: string
 }
 
+export interface NeuronLastTrain {
+  id: string
+  /** Batch size B (context windows of SEPIA.ctx characters). */
+  batch: number
+  /** Weights version the gradient was computed against. */
+  version: number
+  loss: number
+  ms: number
+  gflopsEff: number
+  backend: TrainBackend
+}
+
 export interface NeuronState {
   status: NeuronStatus
+  /** What the neuron is computing right now (null = waiting / idle). */
+  task: 'train' | 'sim' | null
+  /** Backend for SEPIA gradients (null until the self-test ran this session). */
+  trainBackend: TrainBackend | null
+  /** Result of the GPU trainer self-test (null = not run, or no WebGPU). */
+  trainSelfTest: TrainSelfTest | null
+  /** Why gradients are computed on the CPU (no WebGPU, self-test failure, GPU faults). */
+  trainNote: string | null
+  /** Training jobs returned this session. */
+  trainJobs: number
+  /** Context windows (samples) in those jobs. */
+  trainSamples: number
+  /** Gradients the server reported as applied to SEPIA. */
+  gradsApplied: number
+  /** Gradients verified but too old to apply (paid, not applied). */
+  gradsStale: number
+  lastTrain: NeuronLastTrain | null
+  /** Training INK held in escrow until this identity's next full audit passes. */
+  inkPending: number
+  /** Training INK forfeited by a failed audit. */
+  inkForfeited: number
   detect: GpuDetect | null
   bench: NeuronBench | null
   /** Live benchmark progress (phase, 0..100 pct, running GFLOPS). */
@@ -122,7 +168,10 @@ export interface NeuronState {
   failed: number
   /** Total FLOPs of completed jobs (2·rows·cols·dim each). */
   flops: number
-  /** INK the coordinator awarded to this neuron in this page session (its 'ink' events). */
+  /**
+   * Confirmed INK the coordinator awarded to this neuron in this page session (its 'ink'
+   * events): dedupe jobs, plus training jobs whose escrow a passed audit released.
+   */
   ink: number
   lastJob: NeuronLastJob | null
   /** Last 60 jobs, oldest → newest (chronological, for charts). */
@@ -221,6 +270,17 @@ function trunc(s: string, n: number): string {
 
 export const useNeuron = create<NeuronState>(() => ({
   status: 'idle',
+  task: null,
+  trainBackend: null,
+  trainSelfTest: null,
+  trainNote: null,
+  trainJobs: 0,
+  trainSamples: 0,
+  gradsApplied: 0,
+  gradsStale: 0,
+  lastTrain: null,
+  inkPending: 0,
+  inkForfeited: 0,
   detect: null,
   bench: null,
   benchProgress: null,
@@ -290,14 +350,21 @@ let warmingUp = false // coordinator said "corpus warming up"; our request is qu
 let lastLiveJobAt = 0
 let wasLiveThisSession = false
 
-let jobWaiter: ((job: SimJob) => void) | null = null
-let lateJob: SimJob | null = null
+let trainReadyGen = -1 // loop generation whose trainer self-test already ran
+let trainStrikes = 0 // consecutive GPU gradient faults
+let trainTestedDevice: GPUDevice | null = null // device whose trainer self-test passed this session
+/** Training INK per job this session: escrow state as the coordinator reported it. */
+const trainLedger = new Map<string, { ink: number; status: 'confirmed' | 'pending' | 'forfeited' }>()
+
+let jobWaiter: ((job: AnyJob) => void) | null = null
+let lateJob: AnyJob | null = null
 let lateJobWaker: (() => void) | null = null // cuts a backoff short when a queued job lands
 let reauthWaker: (() => void) | null = null // cuts a job wait short when the wallet sign-in changes
 const sentJobs = new Set<string>() // jobs we returned results for (ink attribution)
+const trainSent = new Set<string>() // the training jobs among them
 const creditedJobs = new Set<string>() // jobs whose INK we already counted
-const recentInk = new Map<string, InkEvent>() // jobId → event (handles ink-before-wait races)
-const inkWaiters = new Map<string, (ev: InkEvent) => void>()
+const recentInk = new Map<string, InkEv>() // jobId → event (handles ink-before-wait races)
+const inkWaiters = new Map<string, (ev: InkEv) => void>()
 let sessionOffs: Array<() => void> = []
 let visibilityBound = false
 
@@ -513,6 +580,7 @@ async function ensureDevice(): Promise<GPUDevice> {
           /* ignore */
         }
         kernel = null
+        destroyGpuTrainer()
         if (info.reason !== 'destroyed') log(`GPU device lost (${info.message || info.reason || 'unknown'}) — will re-acquire`)
       },
       () => {},
@@ -680,7 +748,46 @@ async function compute(
 
 // ─── INK accounting ───────────────────────────────────────────────────────
 
-function creditInk(ev: InkEvent) {
+/** Recompute the session's confirmed / pending / forfeited training INK from the ledger. */
+function syncTrainInk(simInk: number) {
+  let confirmed = 0
+  let pending = 0
+  let forfeited = 0
+  for (const e of trainLedger.values()) {
+    if (e.status === 'confirmed') confirmed += e.ink
+    else if (e.status === 'pending') pending += e.ink
+    else forfeited += e.ink
+  }
+  set({ ink: simInk + confirmed, inkPending: pending, inkForfeited: forfeited })
+}
+
+let simInkTotal = 0 // confirmed INK from dedupe jobs this session
+
+/**
+ * Training INK (coordinator semantics): each verified gradient is credited 'pending' (escrow);
+ * a passed full audit sends 'confirmed' for that job plus a second 'confirmed' event (same job
+ * id, aggregate amount) releasing the identity's earlier escrow; a failed audit sends a
+ * 'forfeited' event with the forfeited total. Absent status = confirmed. Only the first event of
+ * a job sets that job's own amount; later events (release / forfeit) only move escrow state.
+ */
+function creditTrainInk(ev: InkEv, ink: number, first: boolean) {
+  const st = ev.status
+  if (first) trainLedger.set(ev.jobId, { ink: ev.verified ? ink : 0, status: ev.verified ? (st ?? 'confirmed') : 'forfeited' })
+  if ((st === 'confirmed' && ev.verified) || st === 'forfeited') {
+    for (const e of trainLedger.values()) if (e.status === 'pending') e.status = st
+  }
+  if (trainLedger.size > 2000) {
+    const k = trainLedger.keys().next().value
+    if (k !== undefined) trainLedger.delete(k)
+  }
+  syncTrainInk(simInkTotal)
+}
+
+function isTrainEvent(ev: InkEv): boolean {
+  return ev.kind === 'train' || trainSent.has(ev.jobId) || trainLedger.has(ev.jobId)
+}
+
+function creditInk(ev: InkEv) {
   const mine = (get().neuronId !== null && ev.neuronId === get().neuronId) || sentJobs.has(ev.jobId)
   if (!mine) return
   recentInk.set(ev.jobId, ev)
@@ -688,11 +795,37 @@ function creditInk(ev: InkEvent) {
     const first = recentInk.keys().next().value
     if (first !== undefined) recentInk.delete(first)
   }
+  if (isTrainEvent(ev)) {
+    const ink = Number.isFinite(ev.ink) ? ev.ink : 0
+    const first = !creditedJobs.has(ev.jobId)
+    if (first) {
+      creditedJobs.add(ev.jobId)
+      capSet(creditedJobs, 1000)
+      const s = get()
+      set({ verified: s.verified + (ev.verified ? 1 : 0), failed: s.failed + (ev.verified ? 0 : 1) })
+      if (ev.verified) {
+        if (/too old|\bstale\b/i.test(ev.reason)) set({ gradsStale: get().gradsStale + 1 })
+        else set({ gradsApplied: get().gradsApplied + 1 })
+      }
+    }
+    creditTrainInk(ev, ink, first)
+    const h = get().history
+    const i = first ? h.findIndex((p) => p.id === ev.jobId) : -1
+    if (i >= 0 && (h[i].ink !== ink || h[i].verified !== ev.verified)) {
+      const next = h.slice()
+      next[i] = { ...h[i], ink, verified: ev.verified }
+      set({ history: next })
+    }
+    const w = inkWaiters.get(ev.jobId)
+    if (w) w(ev)
+    return
+  }
   if (!creditedJobs.has(ev.jobId)) {
     creditedJobs.add(ev.jobId)
     capSet(creditedJobs, 1000)
     const s = get()
     const ink = Number.isFinite(ev.ink) ? ev.ink : 0
+    simInkTotal += ink
     set({
       ink: s.ink + ink,
       verified: s.verified + (ev.verified ? 1 : 0),
@@ -712,10 +845,10 @@ function creditInk(ev: InkEvent) {
 }
 
 /** Our INK event for `jobId`, 'expired' if the coordinator says the result was stale, or null on timeout. */
-function waitInk(jobId: string): Promise<InkEvent | 'expired' | null> {
+function waitInk(jobId: string, ms = INK_WAIT_MS): Promise<InkEv | 'expired' | null> {
   const seen = recentInk.get(jobId)
   if (seen) return Promise.resolve(seen)
-  return waitFor<InkEvent | 'expired' | null>(INK_WAIT_MS, null, (settle) => {
+  return waitFor<InkEv | 'expired' | null>(ms, null, (settle) => {
     inkWaiters.set(jobId, settle)
     const offErr = bus.on('error', (m) => {
       if (/expired job/i.test(m.msg)) settle('expired')
@@ -842,7 +975,12 @@ async function register(myGen: number, reauth = false): Promise<boolean> {
   return false
 }
 
-type JobOutcome = { kind: 'job'; job: SimJob } | { kind: 'error'; msg: string } | { kind: 'timeout' } | { kind: 'reauth' }
+type JobOutcome = { kind: 'job'; job: AnyJob } | { kind: 'error'; msg: string } | { kind: 'timeout' } | { kind: 'reauth' }
+
+/** job.request with the training capability and the weights version we hold. */
+function jobRequestMsg(): ClientMsg {
+  return { t: 'job.request', caps: { train: true, version: heldVersion(), cpu: get().trainBackend === 'cpu' } }
+}
 
 function requestJob(): Promise<JobOutcome> {
   if (lateJob) {
@@ -873,13 +1011,13 @@ function requestJob(): Promise<JobOutcome> {
         },
       ]
     },
-    () => send({ t: 'job.request' }),
+    () => send(jobRequestMsg()),
     { kind: 'error', msg: 'socket not open' },
   )
 }
 
 function decodeJob(job: SimJob): { a: Float32Array; b: Float32Array } {
-  if (job.kind !== 'simmatrix') throw new Error(`unknown job kind '${String(job.kind)}'`)
+  if (job.kind !== 'simmatrix') throw new Error(`unknown job kind '${String((job as { kind?: unknown }).kind)}'`)
   const { rows, cols, dim } = job
   const okInt = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0
   if (!okInt(rows) || !okInt(cols) || !okInt(dim) || dim === 0) throw new Error(`bad job shape ${rows}×${cols}×${dim}`)
@@ -888,6 +1026,117 @@ function decodeJob(job: SimJob): { a: Float32Array; b: Float32Array } {
   if (a.length < rows * dim) throw new Error(`job A has ${a.length} floats, expected ${rows * dim}`)
   if (b.length < cols * dim) throw new Error(`job B has ${b.length} floats, expected ${cols * dim}`)
   return { a, b }
+}
+
+// ─── SEPIA training ───────────────────────────────────────────────────────
+
+/** Training INK can take a full audit (server-side recompute) before its event: wait longer. */
+const TRAIN_INK_WAIT_MS = 10000
+
+function trainCpu(why: string) {
+  if (get().trainBackend !== 'cpu' || get().trainNote !== why) set({ trainBackend: 'cpu', trainNote: why })
+}
+
+/**
+ * Once per session, before any training job is accepted: on WebGPU, run the trainer self-test
+ * (GPU gradient vs the shared/sepia reference on a fixed batch) and build the trainer; any
+ * mismatch or error keeps gradients on the CPU path for this session.
+ */
+async function ensureTraining(myGen: number) {
+  if (trainReadyGen === myGen) return
+  trainReadyGen = myGen
+  trainStrikes = 0
+  if (get().backend !== 'webgpu') {
+    trainCpu(get().detect?.supported === false ? 'WebGPU is not available in this browser' : 'the GPU did not pass the benchmark check')
+    log('SEPIA gradients on the CPU path (shared reference implementation)')
+    return
+  }
+  try {
+    const dev = await ensureDevice()
+    if (trainTestedDevice === dev && get().trainBackend === 'webgpu') return // passed earlier this session
+    log('SEPIA trainer self-test · GPU gradient vs CPU reference on a fixed batch')
+    const { test } = await prepareGpuTrainer(dev)
+    if (!alive(myGen)) return
+    trainTestedDevice = dev
+    set({ trainBackend: 'webgpu', trainSelfTest: test, trainNote: null })
+    log(`self-test passed · cosine ${test.cosine.toFixed(6)} · rel. error ${test.relErr.toExponential(2)} · loss Δ ${test.lossDiff.toExponential(2)} → gradients on the GPU`)
+  } catch (e) {
+    if (!alive(myGen)) return
+    const test = (e as { test?: TrainSelfTest }).test ?? null
+    set({ trainSelfTest: test })
+    trainCpu(`the GPU trainer self-test failed: ${trunc(errText(e), 140)}`)
+    log(`SEPIA trainer self-test failed (${trunc(errText(e), 140)}) — gradients on the CPU path this session`)
+  }
+}
+
+async function runTrainJob(myGen: number, job: TrainJobWire) {
+  let d: ReturnType<typeof decodeTrainJob>
+  try {
+    d = decodeTrainJob(job)
+  } catch (e) {
+    // Unusable job (usually a weights version we do not hold): forget our weights so the next
+    // request asks for a full copy. The coordinator times the job out.
+    dropWeights()
+    errStreak++
+    log(`training job ${shortId(job.id)} rejected locally: ${trunc(errText(e), 120)}`)
+    await sleep(backoffMs())
+    return
+  }
+  set({ task: 'train' })
+  const backend: TrainBackend = get().trainBackend ?? 'cpu'
+  const dev = backend === 'webgpu' ? (device ?? (await ensureDevice().catch(() => null))) : null
+  const res = await computeGrad(backend === 'webgpu' && dev ? 'webgpu' : 'cpu', dev, d)
+  if (!alive(myGen)) return
+  if (res.gpuFault) {
+    trainStrikes++
+    log(`GPU gradient error: ${trunc(res.gpuFault, 120)} — computed on the CPU instead`)
+    if (trainStrikes >= 3) {
+      destroyGpuTrainer()
+      trainCpu('the GPU trainer failed 3 times in a row')
+      log('switching SEPIA gradients to the CPU path for this session')
+    }
+  } else if (res.backend === 'webgpu') {
+    trainStrikes = 0
+  }
+  if (regEpoch !== connEpoch) {
+    log(`training job ${shortId(job.id)} computed, but the connection was replaced meanwhile — re-registering`)
+    return
+  }
+  sentJobs.add(job.id)
+  trainSent.add(job.id)
+  capSet(sentJobs, 1000)
+  capSet(trainSent, 1000)
+  const msg = { t: 'train.result' as const, result: { id: job.id, kind: 'train' as const, grad: res.grad, loss: res.loss, ms: Math.round(res.ms * 100) / 100 } }
+  if (!send(msg as unknown as ClientMsg)) {
+    log(`training job ${shortId(job.id)} computed but the socket closed before the result could be sent`)
+    return
+  }
+  errStreak = 0
+  const flops = Number.isFinite(job.flops) && job.flops > 0 ? job.flops : 0
+  const gflopsEff = flops > 0 ? flops / (Math.max(res.ms, 0.001) * 1e6) : NaN
+  const s = get()
+  set({
+    jobs: s.jobs + 1,
+    flops: s.flops + flops,
+    trainJobs: s.trainJobs + 1,
+    trainSamples: s.trainSamples + d.B,
+    lastTrain: { id: job.id, batch: d.B, version: job.version, loss: res.loss, ms: res.ms, gflopsEff, backend: res.backend },
+  })
+
+  const ev = await waitInk(job.id, TRAIN_INK_WAIT_MS)
+  const head = `train ${shortId(job.id)} · v${job.version} · B=${d.B} · loss ${res.loss.toFixed(4)} · ${fmtMs(res.ms)} ms${res.backend === 'cpu' ? ' (cpu)' : ''}`
+  const point = (ink: number, ok: boolean) => pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink, verified: ok, id: job.id })
+  if (ev === 'expired') {
+    point(0, false)
+    log(`${head} · result arrived after the job expired (no INK)`)
+  } else if (ev) {
+    point(ev.ink, ev.verified)
+    const st = ev.status ? ` · ${ev.status === 'pending' ? 'pending audit' : ev.status}` : ''
+    log(ev.verified ? `${head} · +${ev.ink.toFixed(2)} INK${st}${ev.reason ? ` (${trunc(ev.reason, 60)})` : ''}` : `${head} · rejected${ev.reason ? ` (${trunc(ev.reason, 80)})` : ''}`)
+  } else {
+    point(0, false)
+    if (alive(myGen)) log(`${head} · sent, awaiting verification`)
+  }
 }
 
 async function liveStep(myGen: number) {
@@ -909,6 +1158,11 @@ async function liveStep(myGen: number) {
   if (!alive(myGen)) return
   if (isPaused() && !hasQueuedJob()) return // paused meanwhile: do not ask for new work
 
+  if (trainReadyGen !== myGen) {
+    await ensureTraining(myGen) // self-test before the first training job is accepted
+    if (!alive(myGen)) return
+  }
+  set({ task: null })
   const out = await requestJob()
   if (!alive(myGen)) return // stopped while waiting (a job assigned now expires server-side)
   if (out.kind === 'reauth') return // re-register first; the queued request (or job) carries over
@@ -939,8 +1193,13 @@ async function liveStep(myGen: number) {
   }
   warmingUp = false
 
-  const job = out.job
   lastLiveJobAt = performance.now()
+  if (out.job.kind === 'train') {
+    await runTrainJob(myGen, out.job)
+    return
+  }
+  const job = out.job
+  set({ task: 'sim' })
   let decoded: { a: Float32Array; b: Float32Array }
   try {
     decoded = decodeJob(job)
@@ -1173,7 +1432,7 @@ export async function stop(): Promise<void> {
   regEpoch = -1
   regAuth = null
   detachSession()
-  set({ status: get().bench ? 'ready' : 'idle', neuronId: null })
+  set({ status: get().bench ? 'ready' : 'idle', neuronId: null, task: null })
   log('neuron stopped')
   try {
     await p

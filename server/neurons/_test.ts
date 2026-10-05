@@ -12,7 +12,7 @@ import zlib from 'node:zlib'
 import { WebSocket } from 'ws'
 import { bestMatchesCPU, VEC_DIM } from '../../shared/vectorize.ts'
 import { b64ToF32, f32ToB64 } from '../../shared/b64.ts'
-import type { AgentInfo, Hello, InkEvent, NeuronInfo, ServerMsg, SimJob } from '../../shared/protocol.ts'
+import type { AgentInfo, Hello, InkEvent, NeuronInfo, ServerMsg, SimJob, TrainJob } from '../../shared/protocol.ts'
 import type { NeuronConn } from '../contracts.ts'
 import { zoneFor } from '../../shared/protocol.ts'
 import {
@@ -195,7 +195,7 @@ function rowsNotInCols(j: VerifiableJob): boolean {
 
 interface FakeConn extends NeuronConn {
   inbox: ServerMsg[]
-  next<T extends ServerMsg['t']>(t: T, timeoutMs?: number): Promise<Extract<ServerMsg, { t: T }>>
+  next<T extends ServerMsg['t']>(t: T, timeoutMs?: number): Promise<T extends 'job' ? { t: 'job'; job: SimJob } : Extract<ServerMsg, { t: T }>>
   /** First message of any of the given types (one waiter, removed when it settles). */
   nextOf(ts: ServerMsg['t'][], timeoutMs?: number): Promise<ServerMsg>
 }
@@ -232,7 +232,8 @@ function fakeConn(id: string, ip?: string): FakeConn {
   }
 }
 
-function decodeJob(job: SimJob): VerifiableJob {
+function decodeJob(j: SimJob | TrainJob): VerifiableJob {
+  const job = j as SimJob
   return { a: b64ToF32(job.a), b: b64ToF32(job.b), rows: job.rows, cols: job.cols, dim: job.dim }
 }
 
@@ -822,6 +823,150 @@ async function issuanceLogFlow() {
   fs.rmSync(dir, { recursive: true, force: true })
 }
 
+// ─── 2b. SEPIA gradient jobs: issue / apply / escrow confirm / forfeit / stale / fallback ──
+
+type Verdict = 'applied' | 'audited' | 'audit-failed' | 'rejected' | 'stale'
+
+function stubTrainer() {
+  const st = {
+    version: 7,
+    verdict: 'audited' as Verdict,
+    flops: 1e9,
+    available: true,
+    issued: [] as { neuronKey: string; batch: number; haveVersion: number | null }[],
+    submits: [] as { neuronKey: string; jobId: string; grad: Uint8Array; loss: number; forceAudit: boolean }[],
+  }
+  const api = {
+    issueTrainJob: async (req: { neuronKey: string; batch: number; haveVersion: number | null }): Promise<TrainJob | null> => {
+      st.issued.push(req)
+      if (!st.available) return null
+      return { id: `tj${st.issued.length}`, kind: 'train', version: st.version, weights: req.haveVersion === st.version ? null : 'AAAAAAAA', batch: req.batch, ctx: 16, x: 'AAAA', y: 'AA==', flops: 1e9, issuedAt: Date.now() }
+    },
+    submitTrainResult: async (req: { neuronKey: string; jobId: string; grad: Uint8Array; loss: number; forceAudit: boolean }) => {
+      st.submits.push(req)
+      const v = st.verdict
+      return { verdict: v, reason: `stub ${v}`, flops: st.flops, audited: v === 'audited' }
+    },
+    trainStats: () => ({ version: st.version, gpuSteps: 0, serverSteps: 0, gpuSamples: 0, contributors24h: 0, audits: { ok: 0, failed: 0 }, gpuStepsPerMin: 0 }),
+  }
+  return { st, api }
+}
+
+async function trainFlow() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-train-'))
+  const crawler = createStubCrawler({ initialPages: 40 })
+  const broadcasts: ServerMsg[] = []
+  const { st, api } = stubTrainer()
+  const mk = () => createCoordinator({ crawler, emit: (m) => broadcasts.push(m), dataDir, log: () => undefined, trainer: api, limits: { jobFillWaitMs: 0 } })
+  let coord = mk()
+  const inkEvents = () => broadcasts.filter((m): m is Extract<ServerMsg, { t: 'ink' }> => m.t === 'ink').map((m) => m.event)
+  const settle = () => new Promise((r) => setTimeout(r, 40))
+  const DEV = 'device:traindev01'
+  const JOB_INK = inkFor(1e9, 0) // 10 INK per 1 GFLOP job at EPI
+
+  const reg = async (c: FakeConn, adapter: Record<string, string>) => {
+    coord.handle(c, { t: 'neuron.register', label: 'train test gpu', zone: 'EPI', gflops: 100, kind: 'browser', wallet: null, adapter })
+    await c.next('neuron.ok')
+  }
+  const round = async (c: FakeConn, verdict: Verdict, version: number | null = null) => {
+    st.verdict = verdict
+    coord.handle(c, { t: 'job.request', caps: { train: true, version } })
+    const job = (await c.next('job')).job as SimJob | TrainJob
+    ok(job.kind === 'train', `train: job.request with caps.train → TrainJob (${verdict})`)
+    coord.handle(c, { t: 'train.result', result: { id: job.id, kind: 'train', grad: 'AAAAAAAA', loss: 4.5, ms: 3 } })
+    await settle()
+    return job as TrainJob
+  }
+
+  let c = fakeConn('tr1', '10.9.0.1')
+  await reg(c, { deviceId: 'traindev01' })
+  const j1 = await round(c, 'audited')
+  ok(j1.batch === 256 && j1.weights !== null && st.issued[0].haveVersion === null, 'train: EPI neuron → B=256, weights sent when the neuron holds none')
+  ok(st.submits[0].forceAudit === true && st.submits[0].loss === 4.5 && st.submits[0].grad.length === 6, 'train: first result forced to a full audit, grad decoded from base64')
+  let bal = coord.balance(DEV)
+  ok(bal && bal.ink === JOB_INK && bal.periodInk === JOB_INK && !bal.pendingInk, `train: audited job INK confirmed into ledger + periodInk (${bal?.ink})`)
+  ok(inkEvents().at(-1)?.kind === 'train' && inkEvents().at(-1)?.status === 'confirmed', 'train: ink event kind=train status=confirmed')
+
+  await round(c, 'applied')
+  await round(c, 'applied')
+  ok(st.submits[1].forceAudit && st.submits[2].forceAudit, 'train: jobs 2 and 3 still forced to a full audit')
+  const j4 = await round(c, 'applied', 7)
+  ok(st.submits[3].forceAudit === false, 'train: 4th job not forced (sampled audit left to the trainer)')
+  ok(j4.weights === null && st.issued[3].haveVersion === 7, 'train: no weights resent when caps.version is current')
+  bal = coord.balance(DEV)
+  ok(bal?.ink === JOB_INK && bal.pendingInk === 3 * JOB_INK && bal.periodInk === JOB_INK, `train: applied-but-unaudited INK held in escrow (pending ${bal?.pendingInk})`)
+  ok(coord.ledger().totals.inkPending === 3 * JOB_INK && coord.ledger().totals.inkIssued === JOB_INK, 'train: totals split confirmed / pending')
+  ok(inkEvents().at(-1)?.status === 'pending', 'train: unaudited job event status=pending')
+  ok(!coord.ledger().leaderboard.some((r) => r.ink > JOB_INK), 'train: leaderboard counts confirmed INK only')
+
+  const before = inkEvents().length
+  await round(c, 'audited', 7)
+  bal = coord.balance(DEV)
+  ok(bal?.ink === 5 * JOB_INK && !bal.pendingInk && bal.periodInk === 5 * JOB_INK, `train: next passed audit releases the escrow (${bal?.ink} INK)`)
+  const rel = inkEvents().slice(before)
+  ok(rel.some((e) => e.status === 'confirmed' && e.ink === 3 * JOB_INK && /escrow released/.test(e.reason)), 'train: escrow release event carries the released INK')
+
+  await round(c, 'stale', 7)
+  bal = coord.balance(DEV)
+  ok(bal?.pendingInk === JOB_INK && bal.ink === 5 * JOB_INK, 'train: stale unaudited result paid into escrow, not confirmed')
+  // 'stale' without FLOPs = the trainer never checked the gradient (expired job, restart): no INK, no strike
+  st.flops = 0
+  const vBefore = coord.ledger().totals.jobsVerified
+  await round(c, 'stale', 7)
+  st.flops = 1e9
+  bal = coord.balance(DEV)
+  ok(bal?.pendingInk === JOB_INK && bal.ink === 5 * JOB_INK && coord.ledger().totals.jobsVerified === vBefore, 'train: unchecked stale result (flops 0) earns no INK')
+  ok(/not scored/.test(inkEvents().at(-1)?.reason ?? '') && inkEvents().at(-1)?.ink === 0, 'train: unchecked stale result reported as not scored (no strike)')
+
+  // escrow survives a restart (persisted with the ledger)
+  await coord.stop()
+  coord = mk()
+  bal = coord.balance(DEV)
+  ok(bal?.pendingInk === JOB_INK && bal.ink === 5 * JOB_INK && coord.ledger().totals.inkPending === JOB_INK, 'train: escrow persisted with the ledger across restart')
+  c = fakeConn('tr2', '10.9.0.1')
+  await reg(c, { deviceId: 'traindev01' })
+  ok(true, 'train: re-register after restart')
+  const nSub = st.submits.length
+  await round(c, 'audit-failed', 7)
+  ok(st.submits[nSub].forceAudit === false, 'train: forced-audit count persisted (no re-forcing after restart)')
+  bal = coord.balance(DEV)
+  ok(bal && !bal.pendingInk && bal.ink === 5 * JOB_INK && coord.ledger().totals.inkForfeited === JOB_INK, 'train: failed audit forfeits the escrow, confirmed INK untouched')
+  const evs = inkEvents()
+  ok(evs.some((e) => e.status === 'forfeited' && e.ink === JOB_INK) && evs.at(-1)?.verified === false && evs.at(-1)?.kind === 'train', 'train: forfeited + failed-job events')
+  ok(coord.neurons().find((n) => n.id === 'tr2')?.failed === 1, 'train: failed audit counts as a strike')
+
+  await round(c, 'rejected', 7)
+  ok(coord.neurons().find((n) => n.id === 'tr2')?.failed === 2, 'train: rejected gradient counts as a strike')
+
+  // the trainer has no job → dedupe job instead
+  st.available = false
+  coord.handle(c, { t: 'job.request', caps: { train: true, version: 7 } })
+  const sj = (await c.next('job', 6000)).job as SimJob | TrainJob
+  ok(sj.kind === 'simmatrix', 'train: falls back to a dedupe job when the trainer has none')
+  coord.handle(c, { t: 'job.result', result: { id: sj.id, ...solve(decodeJob(sj)), ms: 1 } })
+  await settle()
+  st.available = true
+
+  // a CPU-backend neuron gets the CPU batch; a neuron without caps.train never gets a gradient job
+  const cpu = fakeConn('tr3', '10.9.0.2')
+  await reg(cpu, { deviceId: 'traincpu01', backend: 'cpu' })
+  coord.handle(cpu, { t: 'job.request', caps: { train: true, version: null } })
+  const cj = (await cpu.next('job')).job as SimJob | TrainJob
+  ok(cj.kind === 'train' && cj.batch === 128, 'train: CPU-backend neuron → B=128')
+  const old = fakeConn('tr4', '10.9.0.3')
+  await reg(old, { deviceId: 'trainold01' })
+  coord.handle(old, { t: 'job.request' })
+  ok(((await old.next('job', 6000)).job as SimJob | TrainJob).kind === 'simmatrix', 'train: request without caps → dedupe job')
+  // an unknown train.result is refused, not paid
+  coord.handle(old, { t: 'train.result', result: { id: 'nope', kind: 'train', grad: 'AAAA', loss: 1, ms: 1 } })
+  ok((await old.next('error')).msg === 'unknown or expired job', 'train: stray train.result refused')
+  // abandoning a gradient job is a failure
+  coord.disconnect(cpu)
+  ok(inkEvents().at(-1)?.kind === 'train' && inkEvents().at(-1)?.verified === false, 'train: disconnect with a gradient job outstanding → failed')
+  await coord.stop()
+  fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
 // ─── 3. end-to-end over HTTP + WebSocket with stub modules ───────────────────
 
 async function e2e() {
@@ -916,7 +1061,7 @@ async function e2e() {
   ok(me.zone === 'MESO', 'ws register → neuron.ok (MESO at 900 GFLOPS)')
   for (let i = 0; i < 3; i++) {
     sock.send(JSON.stringify({ t: 'job.request' }))
-    const job = (await next('job')).job
+    const job = (await next('job')).job as SimJob
     const t0 = performance.now()
     const res = solve(decodeJob(job))
     sock.send(JSON.stringify({ t: 'job.result', result: { id: job.id, ...res, ms: Math.round(performance.now() - t0) } }))
@@ -985,6 +1130,7 @@ try {
   await broadcastFlow()
   await accountsFlow()
   await issuanceLogFlow()
+  await trainFlow()
   if (process.argv.includes('e2e')) {
     await e2e()
     await staticServing()
