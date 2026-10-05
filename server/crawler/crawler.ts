@@ -51,7 +51,8 @@ const ADMIT_BURST = 12
 const ADMIT_REFILL_MS = 15_000
 const MAX_NEW_DOMAINS_PER_PAGE = 3
 const MAX_DEPTH = 12
-const MEMORY_PAGES = 20_000
+// pages kept in memory for search/recent/vectors (env LUSCA_MEMORY_PAGES for small instances)
+const MEMORY_PAGES = Math.max(1000, Math.min(200_000, Number(process.env.LUSCA_MEMORY_PAGES) || 20_000))
 // Dedupe memory (ids, titles, content hashes, simhashes) is a sliding window over the
 // newest pages: ~400 B/page, so an endless crawl (~1M pages/day) stays bounded.
 const MAX_DEDUPE_PAGES = 400_000

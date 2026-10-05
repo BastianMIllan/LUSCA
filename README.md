@@ -98,3 +98,29 @@ DESIGN.md      the design system
 - Testnet. INK are points for verified work — not a token, not a security, not a promise of money.
 - Wallet connect (Phantom) only reads your address to attribute INK. LUSCA never asks for a
   signature or a transaction.
+
+## Deploy (Render)
+
+`render.yaml` is a Render Blueprint: one web service runs the API, the WebSocket and the built
+frontend from a single Node process, with a 1 GB persistent disk for the dataset, the SEPIA
+checkpoint and the INK ledger.
+
+| setting | value |
+|---|---|
+| build | `npm ci --include=dev && npm run build` |
+| start | `node --import tsx server/index.ts` |
+| health check | `/api/health` |
+| plan | Starter (0.5 CPU / 512 MB); measured ~310 MB RSS with the settings below |
+
+Extra environment variables for small instances:
+
+| var | Render value | |
+|---|---|---|
+| `HOST` | `0.0.0.0` | listen on all interfaces |
+| `LUSCA_TRUST_PROXY` | `1` | Render's edge is one proxy hop; per-IP limits see the real client |
+| `LUSCA_DATA` | `/var/data/lusca` | on the persistent disk |
+| `LUSCA_AGENTS` | `16` | crawler agents |
+| `LUSCA_CORPUS_CHARS` | `8000000` | SEPIA's in-memory corpus cap (default 24M) |
+| `LUSCA_MEMORY_PAGES` | `6000` | pages kept in memory for search and GPU jobs (default 20k) |
+| `LUSCA_TRAIN_DUTY` | `0.4` | share of one core the trainer may use (default 0.85) |
+| `NODE_OPTIONS` | `--max-old-space-size=300` | keeps the heap inside 512 MB |

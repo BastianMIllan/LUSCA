@@ -1,0 +1,34 @@
+# Render Blueprint for LUSCA: one web service (API + WebSocket + built frontend in one Node process).
+# Persistent disk keeps the dataset, SEPIA checkpoint and INK ledger across deploys and restarts.
+services:
+  - type: web
+    name: lusca
+    runtime: node
+    plan: starter
+    region: oregon
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node --import tsx server/index.ts
+    healthCheckPath: /api/health
+    disk:
+      name: lusca-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      # one proxy hop (Render's edge) so per-IP limits see the real client address
+      - key: LUSCA_TRUST_PROXY
+        value: "1"
+      - key: LUSCA_DATA
+        value: /var/data/lusca
+      # sized for 0.5 CPU / 512 MB
+      - key: LUSCA_AGENTS
+        value: "16"
+      - key: LUSCA_CORPUS_CHARS
+        value: "8000000"
+      - key: LUSCA_MEMORY_PAGES
+        value: "6000"
+      - key: LUSCA_TRAIN_DUTY
+        value: "0.4"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=300

@@ -28,6 +28,13 @@ import { Adam, NL, SepiaModel, encode, generateText, lrAt, mulberry32 } from './
 const port = parentPort
 if (!port) throw new Error('server/trainer/worker.mjs must be started as a worker thread')
 
+// Deploy-time knobs (small instances): LUSCA_CORPUS_CHARS caps the in-memory corpus,
+// LUSCA_TRAIN_DUTY caps the share of one core the training loop may use (0.05–1).
+const envNum = (name, def, lo, hi) => {
+  const v = Number(process.env[name])
+  return Number.isFinite(v) && process.env[name] !== '' && process.env[name] !== undefined ? Math.min(hi, Math.max(lo, v)) : def
+}
+
 const HP = Object.freeze({
   batch: 64,
   clip: 1.0,
@@ -38,10 +45,10 @@ const HP = Object.freeze({
   sampleLen: 260,
   sampleTemp: 0.8,
   minChars: 20_000, // don't train until the corpus has this many chars
-  maxChars: 24_000_000, // corpus cap; oldest docs are evicted beyond it
+  maxChars: envNum('LUSCA_CORPUS_CHARS', 24_000_000, 1_000_000, 200_000_000), // corpus cap; oldest docs are evicted beyond it
   minDocChars: 48, // shorter normalized docs are ignored
   holdoutEvery: 20, // every 20th accepted document goes to validation
-  duty: 0.85, // fraction of one core the loop may use
+  duty: envNum('LUSCA_TRAIN_DUTY', 0.85, 0.05, 1), // fraction of one core the loop may use
   chunkMs: 40, // train this long between yields to the message loop
 })
 
