@@ -878,3 +878,19 @@
     border-right: 0 !important;
   }
 }
+
+.obs-kick {
+  font-size: var(--t-3xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+}
+.obs-title .obs-lede {
+  white-space: normal;
+  overflow: visible;
+  letter-spacing: 0;
+  font-size: var(--t-xs);
+  line-height: 1.45;
+  color: var(--fg-1);
+  max-width: 560px;
+}

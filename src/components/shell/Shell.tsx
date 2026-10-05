@@ -9,11 +9,11 @@ import { fmtCompact, fmtClock, fmtGflops, fmtInt } from '@/lib/format'
 import './shell.css'
 
 export const NAV = [
-  { to: '/live', label: 'Observatory', n: '01' },
-  { to: '/agents', label: 'Agents', n: '02' },
-  { to: '/node', label: 'Node', n: '03' },
-  { to: '/sepia', label: 'Sepia', n: '04' },
-  { to: '/earn', label: 'Earn', n: '05' },
+  { to: '/live', label: 'Live', n: '01' },
+  { to: '/node', label: 'Start earning', n: '02' },
+  { to: '/earn', label: 'Rewards', n: '03' },
+  { to: '/agents', label: 'Agents', n: '04' },
+  { to: '/sepia', label: 'Model', n: '05' },
   { to: '/docs', label: 'Docs', n: '06' },
 ]
 
@@ -72,7 +72,7 @@ function TopBar() {
           {address ? shortAddr(address) : connecting ? 'LINKING…' : 'WALLET'}
         </button>
         <Link to="/node" className="btn primary bar-cta">
-          CONNECT GPU
+          START EARNING
         </Link>
         <button className="burger" aria-label="Menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           <span />

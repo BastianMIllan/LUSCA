@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { AgentState } from '@shared/protocol'
 import { ZONES } from '@shared/protocol'
@@ -13,6 +13,21 @@ import { fmtCompact, fmtInt } from '@/lib/format'
 import '@/components/obs/parts.css'
 import './landing.css'
 
+/* ─── shared section header ──────────────────────────────── */
+
+function SecHead({ i, kicker, title, children }: { i: string; kicker: string; title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="sec-head">
+      <span className="sec-i mono">[ {i} ]</span>
+      <div className="sec-t">
+        <div className="sec-kick mono">{kicker}</div>
+        <h2 className="display sec-h">{title}</h2>
+      </div>
+      {children && <p className="sec-k">{children}</p>}
+    </div>
+  )
+}
+
 /* ─── hero ───────────────────────────────────────────────── */
 
 function Telemetry() {
@@ -20,18 +35,17 @@ function Telemetry() {
   const m = useSampled((st) => st.model, 600)
   const conn = useSampled((st) => st.conn, 600)
   const rows: [string, number, boolean?][] = [
-    ['pages swallowed', s.pages],
-    ['tokens', s.tokens, true],
-    ['hosts', s.domains],
-    ['frontier', s.frontier, true],
+    ['pages kept', s.pages],
+    ['tokens collected', s.tokens, true],
+    ['websites', s.domains],
     ['agents working', s.agentsActive],
-    ['neurons', s.neurons],
+    ['gpus connected', s.neurons],
   ]
   return (
     <div className="tele">
       <div className="tele-head">
         <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} />
-        <span>{conn === 'live' ? 'live telemetry' : conn === 'replay' ? 'replay · recorded crawl' : 'telemetry'}</span>
+        <span>{conn === 'live' ? 'live right now' : conn === 'replay' ? 'replay of a real crawl' : 'telemetry'}</span>
       </div>
       {rows.map(([k, v, c]) => (
         <div key={k} className="tele-row">
@@ -42,7 +56,7 @@ function Telemetry() {
         </div>
       ))}
       <div className="tele-row">
-        <span className="label">sepia loss</span>
+        <span className="label">model loss</span>
         <span className="tele-v hot num">{m.loss ? m.loss.toFixed(3) : '—'}</span>
       </div>
     </div>
@@ -68,9 +82,9 @@ function Ticker() {
     </>
   )
   return (
-    <div className="ticker" aria-label="Pages the creature just swallowed">
+    <div className="ticker" aria-label="Pages the agents just kept">
       <div className="tk-label">
-        <span className="led on pulse" /> swallowed
+        <span className="led on pulse" /> just kept
       </div>
       <div className="tk-track">
         <div className="tk-run">
@@ -93,8 +107,13 @@ function Hero() {
 
       <div className="hero-top mono">
         <span>[ 00 ]</span>
-        <span>a swarm that reads the crypto web</span>
-        <span className="hero-top-r">testnet · season 0</span>
+        <span>lusca · testnet</span>
+        <nav className="hero-jump" aria-label="On this page">
+          <a href="#how">how it works</a>
+          <a href="#start">start earning</a>
+          <a href="#tiers">gpu tiers</a>
+          <a href="#faq">questions</a>
+        </nav>
       </div>
 
       <div className="hero-copy">
@@ -105,17 +124,21 @@ function Hero() {
           </span>
         </h1>
         <p className="hero-p">
-          LUSCA is a living swarm of autonomous agents. Its arms crawl governance forums, research, docs and standards — <b>tasting</b> every page,
-          keeping only signal, and feeding <b>SEPIA</b>, a language model growing from scratch. Watch every arm think in real time. Plug in your GPU.
-          Earn <b className="hot">INK</b> for work the network can verify.
+          LUSCA is a swarm of AI agents that reads the crypto web and trains an open AI model on what it finds. <b>Plug in your GPU</b> to check its
+          work, and earn <b className="hot">INK</b> for every job the network verifies.
         </p>
         <div className="hero-cta">
-          <Link to="/live" className="btn primary lg">
-            watch it think <span aria-hidden="true">→</span>
+          <Link to="/node" className="btn primary lg">
+            start earning <span aria-hidden="true">→</span>
           </Link>
-          <Link to="/node" className="btn lg">
-            plug in your gpu
+          <Link to="/live" className="btn lg">
+            watch it live
           </Link>
+        </div>
+        <div className="hero-chips mono">
+          <span>no install</span>
+          <span>no account</span>
+          <span>stop any time</span>
         </div>
       </div>
 
@@ -125,39 +148,223 @@ function Hero() {
   )
 }
 
-/* ─── spider vs octopus ──────────────────────────────────── */
+/* ─── 01 how it works ────────────────────────────────────── */
 
-const VERSUS: [string, string, string][] = [
-  ['who does the work', 'the team’s servers. you buy a ticket and wait.', 'you do. a browser tab or a GPU — every job verified.'],
-  ['how rewards split', 'equal shares for any crawler that clears a minimum.', 'weighted by verified work: pages tasted, FLOPs proven.'],
-  ['ceiling', 'earnings cap at 2× cost, then the crawler dies.', 'no kill-switch. emissions taper by season, work keeps paying.'],
-  ['capacity', 'a fixed number of slots. sales pause when full.', 'open. every neuron that joins adds capacity.'],
-  ['where yield comes from', 'trading fees. volume dies, yield dies.', 'data licensing, inference, crawl orders, compute — plus fees.'],
-  ['what you can see', 'a screenshot and a process table.', 'every decision: frontier picks, taste scores, dedupe, loss.'],
-  ['the model', 'retrained from zero when a run gets funded.', 'SEPIA trains continuously. watch the loss. talk to it.'],
-  ['your gpu', 'not invited.', 'one click with WebGPU. five depth zones, EPI → HADAL.'],
+function HowItWorks() {
+  const s = useSampled((st) => st.stats, 800)
+  const m = useSampled((st) => st.model, 800)
+  const steps = [
+    {
+      n: '01',
+      k: 'read',
+      t: 'Agents read the crypto web',
+      d: '24 agents visit governance forums, research, developer docs and standards. Each page gets a taste score from 0 to 1. Only crypto-relevant pages are kept.',
+      live: `${fmtInt(s.pages)} pages kept · ${fmtInt(s.domains)} websites`,
+      to: '/live',
+      cta: 'watch them live',
+    },
+    {
+      n: '02',
+      k: 'learn',
+      t: 'An open AI model learns from it',
+      d: 'Every kept page becomes training data for SEPIA, an AI model that learns live. You can watch it improve and type to it.',
+      live: m.step ? `step ${fmtInt(m.step)} · loss ${m.loss.toFixed(3)}` : 'warming up',
+      to: '/sepia',
+      cta: 'see the model',
+    },
+    {
+      n: '03',
+      k: 'earn',
+      t: 'Your GPU checks the work. You earn.',
+      d: 'Your graphics card compares new pages against the collection to catch duplicates. The server re-checks your answers. Every verified job earns INK.',
+      live: `${fmtInt(s.jobsVerified)} jobs verified · ${fmtCompact(s.inkIssued)} INK issued`,
+      to: '/node',
+      cta: 'start earning',
+    },
+  ]
+  return (
+    <section className="sec how" id="how">
+      <SecHead i="01" kicker="how it works" title="Three steps. All live.">
+        Everything on this site is running for real, right now. The numbers below update as the swarm works.
+      </SecHead>
+      <ol className="how-steps">
+        {steps.map((st) => (
+          <li key={st.n} className="how-step">
+            <div className="how-top">
+              <span className="how-n display">{st.n}</span>
+              <span className="how-k mono">{st.k}</span>
+            </div>
+            <h3 className="how-t">{st.t}</h3>
+            <p className="how-d">{st.d}</p>
+            <div className="how-live mono">
+              <span className="led on pulse" /> {st.live}
+            </div>
+            <Link to={st.to} className="how-cta mono">
+              {st.cta} →
+            </Link>
+          </li>
+        ))}
+      </ol>
+      <dl className="terms">
+        <div>
+          <dt>Agent</dt>
+          <dd>an automated reader that visits crypto websites and decides which pages to keep</dd>
+        </div>
+        <div>
+          <dt>Arm</dt>
+          <dd>one of 8 topic areas, like governance or security; each agent works one arm</dd>
+        </div>
+        <div>
+          <dt>Taste score</dt>
+          <dd>how relevant a page is to crypto, 0 to 1; under 0.35 it is dropped</dd>
+        </div>
+        <div>
+          <dt>Neuron</dt>
+          <dd>a GPU connected to LUSCA, yours through a browser tab</dd>
+        </div>
+        <div>
+          <dt>Tier</dt>
+          <dd>your GPU's class, EPI to HADAL, set by a 10-second benchmark</dd>
+        </div>
+        <div>
+          <dt>INK</dt>
+          <dd>points for work the network has checked; testnet, not money</dd>
+        </div>
+      </dl>
+    </section>
+  )
+}
+
+/* ─── 02 start earning ───────────────────────────────────── */
+
+function StartEarning() {
+  const steps = [
+    { t: 'Open Start earning', d: 'One page, in this browser. Nothing to download.' },
+    { t: 'Detect your GPU', d: 'Your browser reports which graphics card you have.' },
+    { t: 'Run the benchmark', d: '10 seconds of real math sets your tier.' },
+    { t: 'Press start', d: 'Your GPU takes jobs. Each verified job adds INK.' },
+  ]
+  return (
+    <section className="sec start" id="start">
+      <SecHead i="02" kicker="start earning" title="Earning in 60 seconds.">
+        No install, no account and no wallet required. Connect a wallet only if you want INK credited to it.
+      </SecHead>
+      <div className="start-grid">
+        <ol className="start-steps">
+          {steps.map((s, i) => (
+            <li key={s.t} className="start-step">
+              <span className="start-n num">{i + 1}</span>
+              <div>
+                <div className="start-t">{s.t}</div>
+                <div className="start-d">{s.d}</div>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <div className="start-panel panel">
+          <div className="panel-head">
+            <span>
+              <b>What you need</b>
+            </span>
+            <span>that's it</span>
+          </div>
+          <ul className="need">
+            <li>
+              <span className="need-k mono">browser</span>
+              <span>Chrome or Edge 113 or newer</span>
+            </li>
+            <li>
+              <span className="need-k mono">gpu</span>
+              <span>any graphics card; laptops work too</span>
+            </li>
+            <li>
+              <span className="need-k mono">time</span>
+              <span>runs while the tab is open; pauses when you leave it</span>
+            </li>
+            <li>
+              <span className="need-k mono">wallet</span>
+              <span>optional; LUSCA never asks you to sign anything</span>
+            </li>
+          </ul>
+          <div className="start-cta">
+            <Link to="/node" className="btn primary lg">
+              start earning →
+            </Link>
+            <Link to="/earn" className="btn ghost">
+              how rewards work
+            </Link>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* ─── 03 gpu tiers ───────────────────────────────────────── */
+
+const TYPICAL = [
+  'older integrated graphics',
+  'recent laptops · Apple M1 · GTX 1650',
+  'RTX 3060 · RX 6600 · Apple M-Pro',
+  'RTX 3070 / 3080 · RTX 4060 Ti',
+  'RTX 4070 Super and up · workstation cards',
 ]
 
-function Versus() {
+function Tiers() {
   return (
-    <section className="sec versus">
-      <div className="sec-head">
-        <span className="sec-i mono">[ 01 ]</span>
-        <h2 className="display sec-h">
-          Spiders wait.
-          <br />
-          Octopi hunt.
-        </h2>
-        <p className="sec-k">
-          A spider sits in one web and eats what lands in it. An octopus sends eight thinking arms into every crevice — and tastes everything before it
-          swallows.
-        </p>
+    <section className="sec zones" id="tiers">
+      <SecHead i="03" kicker="gpu tiers" title="Find your tier.">
+        The benchmark measures how much math your GPU does per second. Deeper tiers get bigger jobs and a bigger INK bonus on every verified job.
+      </SecHead>
+      <div className="strata">
+        <div className="stratum st-head mono">
+          <span>tier</span>
+          <span>examples (your benchmark decides)</span>
+          <span>needs</span>
+          <span className="st-w">ink bonus</span>
+        </div>
+        {ZONES.map((z, i) => (
+          <div key={z.zone} className={`stratum s${i}`}>
+            <span className="st-zone display">{z.zone}</span>
+            <span className="st-ex">{TYPICAL[i]}</span>
+            <span className="st-g mono">{z.minGflops ? `≥ ${fmtInt(z.minGflops)} GFLOPS` : 'any GPU'}</span>
+            <span className="st-w mono">×{z.bonus.toFixed(2)}</span>
+          </div>
+        ))}
       </div>
+      <div className="zones-cta">
+        <Link to="/node" className="btn primary lg">
+          find my tier →
+        </Link>
+        <span className="mono dim">a 10-second test in your browser</span>
+      </div>
+    </section>
+  )
+}
+
+/* ─── 04 why it pays more ────────────────────────────────── */
+
+const VERSUS: [string, string, string][] = [
+  ['who does the work', 'the team’s servers. you buy a slot and wait.', 'you do, with a browser tab or a GPU. every job is checked.'],
+  ['how rewards are split', 'equal shares for every slot that clears a minimum.', 'by verified work, so extra wallets earn nothing extra.'],
+  ['earning limit', 'stops at 2× what you paid, then the slot dies.', 'no limit. you are paid for as long as you contribute.'],
+  ['how many can join', 'a fixed number of slots. sales pause when full.', 'anyone. every GPU that joins adds capacity.'],
+  ['where the money comes from', 'trading fees only. no volume, no payout.', 'trading fees plus data licensing, model access and compute.'],
+  ['what you can see', 'a screenshot and a process table.', 'every decision each agent makes, live.'],
+  ['your gpu', 'not used.', 'one click in the browser. five tiers, EPI to HADAL.'],
+]
+
+function WhyMore() {
+  return (
+    <section className="sec versus" id="why">
+      <SecHead i="04" kicker="why it pays more" title="Spiders wait. Octopi hunt.">
+        Spider-style crawler projects sell you a slot and pay you from trading fees. LUSCA pays for real work that the network can check.
+      </SecHead>
       <div className="vs-table" role="table">
         <div className="vs-row vs-headrow" role="row">
           <span role="columnheader" />
           <span role="columnheader" className="vs-them">
-            the spider model
+            spider-style projects
           </span>
           <span role="columnheader" className="vs-us">
             <Logo size={16} color="var(--ink)" /> lusca
@@ -178,22 +385,27 @@ function Versus() {
           </div>
         ))}
       </div>
+      <div className="anatomy-cta">
+        <Link to="/earn" className="btn">
+          see the numbers →
+        </Link>
+      </div>
     </section>
   )
 }
 
-/* ─── anatomy of a decision (live) ───────────────────────── */
+/* ─── 05 watch an agent decide (live) ────────────────────── */
 
 const STEPS: { st: AgentState; name: string; line: string }[] = [
-  { st: 'seek', name: 'Seek', line: 'pick the most promising url from a frontier of thousands — anchor text, host prior, depth.' },
-  { st: 'fetch', name: 'Fetch', line: 'one polite GET. robots.txt honored, one request per host, crawl-delay respected.' },
-  { st: 'parse', name: 'Parse', line: 'strip the chrome, keep the prose, harvest every outbound link.' },
-  { st: 'taste', name: 'Taste', line: 'score crypto relevance against a 900-term weighted lexicon. below 0.35 it gets spat out.' },
-  { st: 'dedupe', name: 'Dedupe', line: '64-bit simhash against everything already eaten. GPU neurons catch semantic twins.' },
-  { st: 'store', name: 'Store', line: 'tokenize, append to the dataset, feed SEPIA. the mantle flashes toward that arm.' },
+  { st: 'seek', name: 'Seek', line: 'chooses the most promising link from thousands waiting in line.' },
+  { st: 'fetch', name: 'Fetch', line: 'downloads the page politely: robots.txt honored, one request per site at a time.' },
+  { st: 'parse', name: 'Parse', line: 'strips menus and ads, keeps the text, collects every link on the page.' },
+  { st: 'taste', name: 'Taste', line: 'scores crypto relevance from 0 to 1. under 0.35, the page is dropped.' },
+  { st: 'dedupe', name: 'Dedupe', line: 'checks the page is not a copy of something already kept.' },
+  { st: 'store', name: 'Store', line: 'adds the page to the dataset and sends it to the model.' },
 ]
 
-function Anatomy() {
+function WatchAgent() {
   // Follow ONE agent through its loop so the sequence reads like a film, not noise.
   const [featured, setFeatured] = useState<number | null>(null)
   const [cur, setCur] = useState<AgentState | null>(null)
@@ -249,21 +461,16 @@ function Anatomy() {
   const failed = cur === 'reject' || cur === 'error'
   const a = featured !== null ? agents.find((x) => x.id === featured) : undefined
   return (
-    <section className="sec anatomy">
-      <div className="sec-head">
-        <span className="sec-i mono">[ 02 ]</span>
-        <h2 className="display sec-h">
-          Anatomy of
-          <br />a decision.
-        </h2>
-        <p className="sec-k">Every agent runs this loop, out loud. Below, one real agent is followed through it — every line is its actual trace, streamed from the swarm.</p>
-      </div>
+    <section className="sec anatomy" id="watch">
+      <SecHead i="05" kicker="watch an agent decide" title="One agent, one page, live.">
+        Every agent runs these six steps for every page. Below, one real agent is followed through them. Each line is what it actually reported.
+      </SecHead>
       <div className="follow mono" key={visit}>
         <span className="led on pulse" />
         following <b>{a ? `${a.code} ${a.name}` : '…'}</b>
         <span className="dim">{a?.url ? `→ ${a.url.replace(/^https?:\/\//, '').slice(0, 72)}` : ''}</span>
-        {failed && <span className="tag" style={{ borderColor: 'var(--err)', color: 'var(--err)' }}>spat out</span>}
-        {cur === 'store' && <span className="tag solid">swallowed</span>}
+        {failed && <span className="tag" style={{ borderColor: 'var(--err)', color: 'var(--err)' }}>dropped</span>}
+        {cur === 'store' && <span className="tag solid">kept</span>}
       </div>
       <ol className="steps">
         {STEPS.map((s, i) => {
@@ -287,138 +494,23 @@ function Anatomy() {
   )
 }
 
-/* ─── the fact ───────────────────────────────────────────── */
+/* ─── 06 the model ───────────────────────────────────────── */
 
-function Neurons() {
-  return (
-    <section className="paper">
-      <div className="paper-inner">
-        <div className="paper-i mono">[ 03 ] · octopus vulgaris · ~500,000,000 neurons</div>
-        <div className="paper-big display">⅔</div>
-        <div className="paper-copy">
-          <h2 className="display">of its neurons live in its arms.</h2>
-          <p>
-            Each arm tastes, decides and grabs on its own; the brain only sets intent. LUSCA is built the same way. Agents choose their next link, judge
-            relevance and reject junk locally. The mantle coordinates, keeps the dataset and trains the model. Nothing waits on a central queue — so
-            the swarm scales with every arm and every neuron you add.
-          </p>
-          <div className="paper-facts">
-            <div>
-              <span className="mono">8</span>
-              <span>arms · one per sector of the crypto web</span>
-            </div>
-            <div>
-              <span className="mono">3+</span>
-              <span>agents per arm, more as users spawn them</span>
-            </div>
-            <div>
-              <span className="mono">1</span>
-              <span>mind · SEPIA, trained on everything they keep</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-/* ─── gpu zones ──────────────────────────────────────────── */
-
-function Zones() {
-  return (
-    <section className="sec zones">
-      <div className="sec-head">
-        <span className="sec-i mono">[ 04 ]</span>
-        <h2 className="display sec-h">
-          Your GPU
-          <br />
-          has a depth.
-        </h2>
-        <p className="sec-k">
-          Open the node page and your browser benchmarks your GPU with a real WebGPU matmul kernel. The deeper it sinks, the bigger the jobs it gets — and
-          the more INK each verified GFLOP pays (+15% per zone).
-        </p>
-      </div>
-      <div className="strata">
-        {ZONES.map((z, i) => (
-          <div key={z.zone} className={`stratum s${i}`}>
-            <span className="st-zone display">{z.zone}</span>
-            <span className="st-name mono">{z.name}</span>
-            <span className="st-depth mono">{z.depth}</span>
-            <span className="st-vram mono">{z.vram}</span>
-            <span className="st-g mono">≥ {fmtInt(z.minGflops)} GFLOPS</span>
-            <span className="st-w mono">×{z.bonus.toFixed(2)} ink/gflop</span>
-          </div>
-        ))}
-      </div>
-      <div className="zones-cta">
-        <Link to="/node" className="btn primary lg">
-          benchmark my gpu →
-        </Link>
-        <span className="mono dim">runs in your browser · nothing to install · stop any time</span>
-      </div>
-    </section>
-  )
-}
-
-/* ─── earn ───────────────────────────────────────────────── */
-
-const ROLES = [
-  { k: 'NEURON', t: 'Lend your GPU', d: 'Run semantic-dedupe jobs over the corpus. The coordinator re-checks random rows of every job. Pass, and INK is minted to you.', to: '/node', cta: 'connect gpu' },
-  { k: 'KEEPER', t: 'Grow an arm', d: 'Spawn an agent onto the sector you care about. It crawls in your name today; from epoch 1 its accepted pages earn you INK.', to: '/agents', cta: 'spawn agent' },
-  { k: 'READER', t: 'Watch & steer', d: 'Inspect any agent’s reasoning live. Flagging bad sources and ordering crawls arrive in epoch 2.', to: '/live', cta: 'observe' },
-  { k: 'BUYER', t: 'License the ink', d: 'The cleaned, deduped crypto corpus and SEPIA’s weights are the product. Revenue flows back to the people who did the work.', to: '/earn', cta: 'economics' },
-]
-
-function Earn() {
-  return (
-    <section className="sec earn">
-      <div className="sec-head">
-        <span className="sec-i mono">[ 05 ]</span>
-        <h2 className="display sec-h">
-          Work is
-          <br />
-          the ticket.
-        </h2>
-        <p className="sec-k">No buying a slot and praying for volume. INK is earned for verifiable contributions, and the economics are designed to pay from real revenue.</p>
-      </div>
-      <div className="roles">
-        {ROLES.map((r, i) => (
-          <Link key={r.k} to={r.to} className="role">
-            <span className="role-i num">0{i + 1}</span>
-            <span className="role-k mono">{r.k}</span>
-            <span className="role-t display">{r.t}</span>
-            <span className="role-d">{r.d}</span>
-            <span className="role-cta mono">{r.cta} →</span>
-          </Link>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-/* ─── sepia ──────────────────────────────────────────────── */
-
-function SepiaTeaser() {
+function Model() {
   const loss = useSampled((s) => s.loss.slice(-160).map((p) => p.loss), 1500)
   const model = useSampled((s) => s.model, 1000)
   const sample = useSampled((s) => s.samples[0] ?? null, 2000)
   return (
-    <section className="sec sepia-t">
-      <div className="sec-head">
-        <span className="sec-i mono">[ 06 ]</span>
-        <h2 className="display sec-h">
-          It learns
-          <br />
-          while you watch.
-        </h2>
-        <p className="sec-k">SEPIA-0 is a tiny language model training live on the coordinator, on nothing but what the arms bring back. It babbles. It is getting better.</p>
-      </div>
+    <section className="sec sepia-t" id="model">
+      <SecHead i="06" kicker="the model" title="It learns while you watch.">
+        SEPIA is a small AI model trained only on pages the agents keep. Lower loss means better predictions. It is tiny, it babbles, and it improves every
+        minute.
+      </SecHead>
       <div className="sepia-grid">
         <div className="sepia-card panel">
           <div className="panel-head">
             <span>
-              <span className="hot">S</span>&nbsp;&nbsp;<b>loss</b>
+              <b>training loss</b>
             </span>
             <span>step {fmtInt(model.step)}</span>
           </div>
@@ -427,22 +519,107 @@ function SepiaTeaser() {
             <div className="sepia-loss num">{model.loss ? model.loss.toFixed(3) : '4.564'}</div>
           </div>
           <div className="sepia-meta mono">
-            <span>{fmtInt(model.params)} params</span>
-            <span>{model.arch}</span>
+            <span>{fmtInt(model.params)} parameters</span>
+            <span>started at 4.564 (random guessing)</span>
           </div>
         </div>
         <div className="sepia-card panel">
           <div className="panel-head">
             <span>
-              <span className="hot">S</span>&nbsp;&nbsp;<b>latest sample</b>
+              <b>latest sample</b>
             </span>
             <span>{sample ? `step ${fmtInt(sample.step)}` : 'warming up'}</span>
           </div>
           <p className="sepia-sample mono">{sample ? sample.text : 'the first sample appears after SEPIA has read 20,000 characters…'}</p>
           <Link to="/sepia" className="btn ghost sepia-link">
-            talk to sepia →
+            try the model →
           </Link>
         </div>
+      </div>
+    </section>
+  )
+}
+
+/* ─── 07 why an octopus ──────────────────────────────────── */
+
+function WhyOctopus() {
+  return (
+    <section className="paper" id="octopus">
+      <div className="paper-inner">
+        <div className="paper-i mono">[ 07 ] · why an octopus · ~500,000,000 neurons</div>
+        <div className="paper-big display">⅔</div>
+        <div className="paper-copy">
+          <h2 className="display">of an octopus's neurons live in its arms.</h2>
+          <p>
+            Each arm tastes, decides and grabs on its own; the brain only sets direction. LUSCA works the same way. Each agent picks its next link and
+            judges every page by itself. The center only coordinates, keeps the dataset and trains the model, so the swarm grows with every agent and
+            every GPU that joins.
+          </p>
+          <div className="paper-facts">
+            <div>
+              <span className="mono">8</span>
+              <span>arms, one per area of the crypto web</span>
+            </div>
+            <div>
+              <span className="mono">24+</span>
+              <span>agents, and anyone can add more</span>
+            </div>
+            <div>
+              <span className="mono">1</span>
+              <span>model, trained on everything they keep</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* ─── 08 questions ───────────────────────────────────────── */
+
+const FAQ: [string, ReactNode][] = [
+  ['Is it free?', 'Yes. There is nothing to buy: no token, no slot, no subscription. LUSCA is on testnet.'],
+  [
+    'What is INK worth?',
+    <>
+      INK are points that record verified work. On testnet they are not money and not a token. The planned mainnet pays contributors from real revenue
+      in proportion to INK. <Link to="/earn">How rewards work →</Link>
+    </>,
+  ],
+  ['Is my wallet safe?', 'LUSCA only reads your public address to credit INK to it. It never asks you to sign a message or a transaction. A wallet is optional.'],
+  ['Will it slow down my computer?', 'It uses your GPU only while the Start earning tab is open and visible, and pauses as soon as you switch away. You can stop it any time.'],
+  [
+    'Which GPUs work?',
+    'Any GPU in Chrome or Edge 113+, including laptop graphics. Faster cards land in deeper tiers and earn a bigger bonus. No WebGPU? A slower CPU mode still works.',
+  ],
+  [
+    'Is the crawling legal and polite?',
+    <>
+      Agents obey each site's robots.txt, identify themselves as LuscaBot, and wait at least 2 seconds between requests to the same site. Any site can opt
+      out. <Link to="/docs/ethics">Crawler ethics →</Link>
+    </>,
+  ],
+]
+
+function Questions() {
+  return (
+    <section className="sec faq" id="faq">
+      <SecHead i="08" kicker="questions" title="Short answers." />
+      <dl className="faq-grid">
+        {FAQ.map(([q, a]) => (
+          <div key={q} className="faq-item">
+            <dt>{q}</dt>
+            <dd>{a}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="faq-cta">
+        <Link to="/node" className="btn primary lg">
+          start earning →
+        </Link>
+        <Link to="/docs" className="btn ghost">
+          read the docs
+        </Link>
       </div>
     </section>
   )
@@ -455,22 +632,22 @@ function Footer() {
     <footer className="foot">
       <div className="foot-links">
         <div>
-          <div className="label">network</div>
-          <Link to="/live">observatory</Link>
-          <Link to="/agents">agents</Link>
-          <Link to="/sepia">sepia</Link>
+          <div className="label">start</div>
+          <Link to="/node">start earning</Link>
+          <Link to="/earn">rewards</Link>
+          <Link to="/agents">add an agent</Link>
         </div>
         <div>
-          <div className="label">contribute</div>
-          <Link to="/node">gpu node</Link>
-          <Link to="/agents">spawn an agent</Link>
-          <Link to="/earn">economics</Link>
+          <div className="label">watch</div>
+          <Link to="/live">live view</Link>
+          <Link to="/agents">all agents</Link>
+          <Link to="/sepia">the model</Link>
         </div>
         <div>
-          <div className="label">read</div>
-          <Link to="/docs">manual</Link>
-          <Link to="/docs/crawler">crawler ethics</Link>
-          <Link to="/docs/verification">verification</Link>
+          <div className="label">learn</div>
+          <Link to="/docs">docs</Link>
+          <Link to="/docs/ethics">crawler ethics</Link>
+          <Link to="/docs/neurons">how jobs are verified</Link>
         </div>
         <div className="foot-note mono">
           testnet. INK are points for verified work, not a security and not a promise of money. the crawler honors robots.txt and identifies itself as
@@ -491,12 +668,14 @@ export default function Landing() {
   return (
     <div className="landing">
       <Hero />
-      <Versus />
-      <Anatomy />
-      <Neurons />
-      <Zones />
-      <Earn />
-      <SepiaTeaser />
+      <HowItWorks />
+      <StartEarning />
+      <Tiers />
+      <WhyMore />
+      <WatchAgent />
+      <Model />
+      <WhyOctopus />
+      <Questions />
       <Footer />
     </div>
   )

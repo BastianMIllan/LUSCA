@@ -76,10 +76,11 @@ export default function Observatory() {
     <div className="obs">
       <header className="obs-head">
         <div className="obs-title">
+          <div className="obs-kick mono">
+            <span className="hot">[01]</span> live view · {conn === 'live' ? 'live now' : conn === 'replay' ? 'replay of a real recorded crawl' : conn === 'offline' ? 'demo feed' : 'connecting'}
+          </div>
           <h1 className="display">Observatory</h1>
-          <p className="mono">
-            {conn === 'live' ? 'live' : conn === 'replay' ? 'replay of a real recorded crawl' : conn === 'offline' ? 'synthetic demo feed' : 'linking'} · {stats.agentsTotal} agents on 8 arms reading the crypto web
-          </p>
+          <p className="obs-lede">Every agent reading the crypto web, right now. Click any glowing agent, or a row on the left, to see why it keeps or drops a page.</p>
         </div>
         <div className="obs-stats">
           <Stat label="pages kept" value={stats.pages} hot />
