@@ -3,6 +3,49 @@
 // the address is just where INK is attributed.
 import { create } from 'zustand'
 
+const STORAGE_KEY = 'lusca.wallet'
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+const B58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
+
+/**
+ * True only for a Solana public key: 32–44 base58 characters that decode to
+ * exactly 32 bytes. Anything else (0x hex, emails, URLs, spaces, a stale or
+ * hand-edited localStorage value) is rejected and never stored or sent.
+ */
+export function isSolanaAddress(s: unknown): s is string {
+  if (typeof s !== 'string' || !B58_RE.test(s)) return false
+  // base58 → bytes (little-endian accumulator); leading '1's are leading zero bytes
+  const bytes: number[] = []
+  for (const ch of s) {
+    let carry = B58.indexOf(ch)
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58
+      bytes[i] = carry & 0xff
+      carry >>= 8
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff)
+      carry >>= 8
+    }
+    if (bytes.length > 32) return false
+  }
+  let zeros = 0
+  while (zeros < s.length && s[zeros] === '1') zeros++
+  return bytes.length + zeros === 32
+}
+
+function readStored(): string | null {
+  try {
+    const v = localStorage.getItem(STORAGE_KEY)
+    if (v === null) return null
+    if (isSolanaAddress(v)) return v
+    localStorage.removeItem(STORAGE_KEY) // malformed or tampered: drop it
+  } catch {
+    /* storage unavailable */
+  }
+  return null
+}
+
 interface SolProvider {
   isPhantom?: boolean
   publicKey?: { toString(): string } | null
@@ -32,13 +75,7 @@ interface WalletState {
 }
 
 export const useWallet = create<WalletState>((set) => ({
-  address: (() => {
-    try {
-      return localStorage.getItem('lusca.wallet')
-    } catch {
-      return null
-    }
-  })(),
+  address: readStored(),
   available: typeof window !== 'undefined' && !!provider(),
   connecting: false,
   error: null,
@@ -52,9 +89,14 @@ export const useWallet = create<WalletState>((set) => ({
     set({ connecting: true, error: null })
     try {
       const r = await p.connect()
-      const address = r.publicKey.toString()
+      const address = String(r?.publicKey?.toString?.() ?? '').trim()
+      if (!isSolanaAddress(address)) {
+        // not a Solana public key: ignore it entirely (never stored, never sent)
+        set({ connecting: false, error: 'The wallet did not return a Solana address. Nothing was saved.' })
+        return
+      }
       try {
-        localStorage.setItem('lusca.wallet', address)
+        localStorage.setItem(STORAGE_KEY, address)
       } catch {
         /* storage unavailable */
       }
@@ -70,7 +112,7 @@ export const useWallet = create<WalletState>((set) => ({
       /* ignore */
     }
     try {
-      localStorage.removeItem('lusca.wallet')
+      localStorage.removeItem(STORAGE_KEY)
     } catch {
       /* storage unavailable */
     }

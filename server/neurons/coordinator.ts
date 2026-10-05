@@ -26,10 +26,23 @@
 //
 // The INK ledger (per wallet / device / label) and lifetime network totals are
 // persisted to <dataDir>/ledger.json (fsync'd tmp file + rename, previous copy
-// kept as ledger.json.bak) a couple of seconds after every change.
+// kept as ledger.json.bak) a couple of seconds after every change. A ledger
+// account is created only by the first verified job (≥ 0.01 INK), at most
+// LUSCA_NEW_ACCOUNTS_PER_HOUR per IPv4 address / IPv6 /56. Once the ledger is
+// 90% full, accounts holding < 1 INK that were idle for LUSCA_ACCOUNT_IDLE_DAYS
+// are evicted (oldest first) so sybils cannot lock new contributors out.
+// Every credit is also appended to <dataDir>/issuance.log (see issuance.ts).
+//
+// Egress: job payloads share one global budget (LUSCA_ISSUE_MB_PER_SEC), a
+// neuron only gets a new job once at least JOB_ROWS[size]/2 uncovered rows can
+// share it (or LUSCA_JOB_FILL_WAIT_S passed since its last job), and the
+// 'neurons' broadcast lists only the top LUSCA_NEURONS_TOP neurons by INK.
+// Raw device ids are never published (public ledger keys are salted hashes),
+// and wallets must be Solana base58 or EVM 0x addresses.
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { isIP } from 'node:net'
 import { performance } from 'node:perf_hooks'
 import { randomInt } from 'node:crypto'
 import { ZONES, zoneFor } from '../../shared/protocol.ts'
@@ -37,6 +50,7 @@ import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, Zone } from '.
 import { VEC_DIM, bestMatchesCPU } from '../../shared/vectorize.ts'
 import { f32ToB64 } from '../../shared/b64.ts'
 import type { CoordinatorApi, CoordinatorOptions, NeuronConn } from '../contracts.ts'
+import { createIssuanceLog, hashId, loadHashSalt } from './issuance.ts'
 
 // ─── tunables ────────────────────────────────────────────────────────────────
 
@@ -80,6 +94,7 @@ const SMALL_CORPUS_DELAY_MS = 600
 const WARMUP_RETRY_MS = 1_500       // re-check cadence while the corpus is empty
 const IDLE_RETRY_MS = 2_000         // re-check cadence while every pair is covered
 const BUDGET_RETRY_MS = 250         // re-check cadence while an issuance budget is exhausted
+const MAX_BUDGET_WAIT_MS = 5_000    // longest single wait for the global byte budget to refill
 const NEURONS_THROTTLE_MS = 500     // ≤ 2 'neurons' broadcasts per second on change
 const NEURONS_HEARTBEAT_MS = 5_000  // plus an unconditional broadcast every 5 s
 const LEDGER_SAVE_MS = 30_000       // fallback save cadence
@@ -90,9 +105,13 @@ const REGISTER_WINDOW_MS = 60_000
 const MAX_REGISTERS_PER_IP = 20     // neuron.register messages per IP per minute
 const ACCOUNT_SWITCH_MS = 60_000    // a live neuron may change its ledger account at most once a minute
 const NEW_ACCOUNT_WINDOW_MS = 60 * 60_000
-const MAX_NEW_ACCOUNTS_PER_IP = 30  // new ledger accounts per IP per hour
-const MAX_BROADCAST_NEURONS = 500   // keep the 'neurons' payload bounded
-const MAX_ACCOUNTS = 50_000
+/** A ledger account is only created by a verified job worth at least this much INK. */
+export const MIN_ACCOUNT_INK = 0.01
+/** Accounts below this balance may be evicted once idle (LUSCA_ACCOUNT_IDLE_DAYS) and the ledger is near its cap. */
+export const EVICT_MAX_INK = 1
+const EVICT_AT = 0.9                // start evicting idle low-balance accounts at 90% of the cap…
+const EVICT_TO = 0.85               // …down to 85%
+const EVICT_EVERY_MS = 60_000       // at most one eviction scan a minute
 const LEADERBOARD_SIZE = 100
 const MAX_MARKED_PAIRS = 100_000
 const GFLOPS_MIN = 1
@@ -101,14 +120,69 @@ const EWMA_KEEP = 0.7
 const RAMP_UP_BUDGET_MS = JOB_TIMEOUT_MS / 4   // step up only if the next size is predicted to take < 5 s
 const RAMP_DOWN_BUDGET_MS = JOB_TIMEOUT_MS / 2 // step down when the current size is predicted to take > 10 s
 const ROW_POOL = 4_096              // newest pages tracked for coverage
-const MAX_PENDING_BYTES = 256 * 1024 * 1024 // vectors held for outstanding jobs, all neurons
-const MAX_BIG_JOBS = 8              // concurrent ABYSSO / HADAL sized jobs
 const MAX_SEND_BACKLOG = 1024 * 1024 // don't issue while the neuron's socket is this far behind
-const ISSUE_BYTES_PER_SEC = 48 * 1024 * 1024
-const ISSUE_BYTES_BURST = 96 * 1024 * 1024
-const VERIFY_MS_PER_SEC = 200       // ≤ 20% of the main thread on CPU spot-checks, sustained
-const VERIFY_MS_BURST = 1_000
 const COL_CACHE_SIZE = 4
+const MB = 1024 * 1024
+
+// ─── deploy-time limits (env, overridable per instance) ─────────────────────
+
+export interface CoordinatorLimits {
+  /** Global job payload budget on the wire, bytes/s, shared by all neurons (LUSCA_ISSUE_MB_PER_SEC, default 2). */
+  issueBytesPerSec: number
+  /** A neuron gets a job with fewer than JOB_ROWS/2 rows only this long after its last job (LUSCA_JOB_FILL_WAIT_S, default 30; 0 = never hold). */
+  jobFillWaitMs: number
+  /** Neurons listed in 'neurons' broadcasts, the hello and /api/neurons: the top N by INK (LUSCA_NEURONS_TOP, default 50). */
+  neuronsTop: number
+  /** Ledger accounts, hard cap (LUSCA_MAX_ACCOUNTS, default 50000). */
+  maxAccounts: number
+  /** Idle time after which an account with < 1 INK may be evicted near the cap (LUSCA_ACCOUNT_IDLE_DAYS, default 7). */
+  accountIdleMs: number
+  /** New ledger accounts per IPv4 address / IPv6 /56 per hour (LUSCA_NEW_ACCOUNTS_PER_HOUR, default 30). */
+  newAccountsPerHour: number
+  /** Vector bytes held for outstanding jobs, all neurons (LUSCA_MAX_PENDING_MB, default 64). */
+  maxPendingBytes: number
+  /** Concurrent ABYSSO / HADAL sized jobs (LUSCA_MAX_BIG_JOBS, default 8). */
+  maxBigJobs: number
+  /** Main-thread ms per second spent on CPU spot-checks, sustained (LUSCA_VERIFY_MS_PER_SEC, default 200). */
+  verifyMsPerSec: number
+  /** issuance.log size that triggers rotation; 0 disables the log (LUSCA_ISSUANCE_LOG_MB, default 50). */
+  issuanceLogBytes: number
+  /** Rotated issuance-*.log.gz archives kept; 0 = keep all (LUSCA_ISSUANCE_LOG_KEEP, default 10). */
+  issuanceLogKeep: number
+}
+
+/** Resolve limits from the environment (invalid values fall back to the default; out-of-range values are clamped). */
+export function resolveLimits(
+  env: Record<string, string | undefined> = process.env,
+  over: Partial<CoordinatorLimits> = {},
+  warn: (msg: string) => void = () => undefined,
+): CoordinatorLimits {
+  const read = (name: string, def: number, min: number, max: number): number => {
+    const raw = env[name]
+    if (raw === undefined || raw.trim() === '') return def
+    const n = Number(raw)
+    if (!Number.isFinite(n)) {
+      warn(`${name}=${JSON.stringify(raw)} is not a number — using ${def}`)
+      return def
+    }
+    return Math.min(max, Math.max(min, n))
+  }
+  const limits: CoordinatorLimits = {
+    issueBytesPerSec: Math.round(read('LUSCA_ISSUE_MB_PER_SEC', 2, 0.05, 1024) * MB),
+    jobFillWaitMs: Math.round(read('LUSCA_JOB_FILL_WAIT_S', 30, 0, 600) * 1000),
+    neuronsTop: Math.floor(read('LUSCA_NEURONS_TOP', 50, 1, MAX_NEURONS)),
+    maxAccounts: Math.floor(read('LUSCA_MAX_ACCOUNTS', 50_000, 100, 10_000_000)),
+    accountIdleMs: Math.round(read('LUSCA_ACCOUNT_IDLE_DAYS', 7, 0, 3650) * 86_400_000),
+    newAccountsPerHour: Math.floor(read('LUSCA_NEW_ACCOUNTS_PER_HOUR', 30, 1, 1_000_000)),
+    maxPendingBytes: Math.round(read('LUSCA_MAX_PENDING_MB', 64, 1, 4096) * MB),
+    maxBigJobs: Math.floor(read('LUSCA_MAX_BIG_JOBS', 8, 0, 1024)),
+    verifyMsPerSec: read('LUSCA_VERIFY_MS_PER_SEC', 200, 10, 1000),
+    issuanceLogBytes: Math.round(read('LUSCA_ISSUANCE_LOG_MB', 50, 0, 10_240) * MB),
+    issuanceLogKeep: Math.floor(read('LUSCA_ISSUANCE_LOG_KEEP', 10, 0, 100_000)),
+  }
+  for (const [k, v] of Object.entries(over)) if (typeof v === 'number' && Number.isFinite(v)) (limits as unknown as Record<string, number>)[k] = v
+  return limits
+}
 
 // ─── pure helpers (exported for tests) ──────────────────────────────────────
 
@@ -260,11 +334,54 @@ function sanitizeLabel(v: unknown, adapter: Record<string, string> | null): stri
   return s.slice(0, 48) || 'anonymous neuron'
 }
 
-function sanitizeWallet(v: unknown): string | null {
+const SOLANA_ADDR_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ // base58 alphabet (no 0 O I l)
+const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/
+
+/**
+ * A wallet is either a Solana address (base58, 32–44 chars) or an EVM address (0x + 40 hex,
+ * lowercased: EIP-55 checksum casing must not split one address into several ledger accounts).
+ * Anything else is treated as no wallet.
+ */
+export function sanitizeWallet(v: unknown): string | null {
   if (typeof v !== 'string') return null
   const w = v.trim()
-  // Solana base58 (32–44), EVM 0x-hex, or similar compact address formats.
-  return /^[A-Za-z0-9:._-]{8,96}$/.test(w) ? w : null
+  if (EVM_ADDR_RE.test(w)) return w.toLowerCase()
+  return SOLANA_ADDR_RE.test(w) ? w : null
+}
+
+/** IPv6 text → 8 hextets (accepts '::' compression and an embedded IPv4 tail), or null. */
+function v6Hextets(s: string): number[] | null {
+  let str = s
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(str)
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number)
+    str = `${str.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
+  }
+  const halves = str.split('::')
+  if (halves.length > 2) return null
+  const head = halves[0] ? halves[0].split(':') : []
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0
+  if (fill < 0) return null
+  const out = [...head, ...Array<string>(fill).fill('0'), ...tail].map((h) => (/^[0-9a-f]{1,4}$/i.test(h) ? parseInt(h, 16) : NaN))
+  return out.length === 8 && out.every((x) => Number.isInteger(x)) ? out : null
+}
+
+/**
+ * Rate-limit key for new ledger accounts: the IPv4 address, or the IPv6 /56 (a typical
+ * end-site allocation, so one subscriber cannot multiply the limit by hopping /64s).
+ * Accepts plain, bracketed, IPv4-mapped and prefix-suffixed ('2001:db8:1:2::/64') forms.
+ */
+export function accountNetKey(ip: string): string {
+  let s = String(ip ?? '').trim().replace(/^\[|\]$/g, '').replace(/\/\d{1,3}$/, '').replace(/%.*$/, '')
+  if (/^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(s)) s = s.slice(7)
+  const kind = isIP(s)
+  if (kind === 4) return `ip4:${s}`
+  if (kind === 6) {
+    const h = v6Hextets(s)
+    if (h) return `ip6:${h[0].toString(16)}:${h[1].toString(16)}:${h[2].toString(16)}:${(h[3] & 0xff00).toString(16)}::/56`
+  }
+  return `ip:${s || 'unknown'}`
 }
 
 function sanitizeAdapter(v: unknown): Record<string, string> | null {
@@ -428,13 +545,20 @@ function parseLedger(raw: string): { totals: LedgerTotals; accounts: Map<string,
   }
   const accs = f.accounts && typeof f.accounts === 'object' ? f.accounts : {}
   const accounts = new Map<string, LedgerAccount>()
-  for (const [key, a] of Object.entries(accs)) {
+  for (const [rawKey, a] of Object.entries(accs)) {
     if (!a || typeof a !== 'object') continue
     const kind = a.kind === 'wallet' || a.kind === 'device' ? a.kind : 'label'
-    accounts.set(key, {
+    let key = rawKey
+    let wallet = typeof a.wallet === 'string' ? a.wallet : null
+    // EVM addresses are case-insensitive: fold checksum-cased accounts from older ledgers into one.
+    if (kind === 'wallet' && wallet && EVM_ADDR_RE.test(wallet) && rawKey === `wallet:${wallet}`) {
+      wallet = wallet.toLowerCase()
+      key = `wallet:${wallet}`
+    }
+    const acc: LedgerAccount = {
       key,
       kind,
-      wallet: typeof a.wallet === 'string' ? a.wallet : null,
+      wallet,
       label: typeof a.label === 'string' ? a.label : key,
       ink: num(a.ink),
       flops: num(a.flops),
@@ -443,7 +567,17 @@ function parseLedger(raw: string): { totals: LedgerTotals; accounts: Map<string,
       failed: num(a.failed),
       firstSeen: num(a.firstSeen, Date.now()),
       lastSeen: num(a.lastSeen, Date.now()),
-    })
+    }
+    const prev = accounts.get(key)
+    if (prev) {
+      prev.ink += acc.ink
+      prev.flops += acc.flops
+      prev.jobs += acc.jobs
+      prev.verified += acc.verified
+      prev.failed += acc.failed
+      prev.firstSeen = Math.min(prev.firstSeen, acc.firstSeen)
+      prev.lastSeen = Math.max(prev.lastSeen, acc.lastSeen)
+    } else accounts.set(key, acc)
   }
   return { totals, accounts }
 }
@@ -455,6 +589,8 @@ export interface CoordinatorExtraOptions {
   dataDir?: string
   /** Log sink (defaults to console). */
   log?: (level: 'info' | 'warn' | 'error', msg: string) => void
+  /** Overrides for the env-derived limits (tests, embedding). */
+  limits?: Partial<CoordinatorLimits>
 }
 
 /** CoordinatorApi plus lifecycle and ledger accessors used by server/index.ts and http.ts. */
@@ -465,8 +601,10 @@ export interface LuscaCoordinator extends CoordinatorApi {
   flushSync(): void
   /** Lifetime totals + leaderboard. */
   ledger(): LedgerSnapshot
-  /** Lifetime account for a wallet address (or full ledger key), if any. */
+  /** Lifetime account for a wallet address (or full ledger key), if any. `key` is the public (device-hashed) key. */
   balance(walletOrKey: string): LedgerAccount | null
+  /** The limits this instance runs with. */
+  limits(): CoordinatorLimits
 }
 
 interface PendingJob {
@@ -546,17 +684,26 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
   const ledgerBak = `${ledgerPath}.bak`
   const logFn = opts.log ?? ((level, msg) => (level === 'error' ? console.error : level === 'warn' ? console.warn : console.log)(`[neurons] ${msg}`))
 
+  const limits = resolveLimits(process.env, opts.limits, (msg) => log('warn', msg))
+
   const peers = new Map<string, Peer>()
   const idents = new Map<string, Ident>()       // 'device:…' | 'wallet:…' | 'ip:…' → strikes + measured throughput
   const ipStrikes = new Map<string, Ident>()    // remote ip → strikes across identities
   const registers = new WindowCounter(REGISTER_WINDOW_MS)
-  const newAccounts = new WindowCounter(NEW_ACCOUNT_WINDOW_MS)
+  const newAccounts = new WindowCounter(NEW_ACCOUNT_WINDOW_MS) // keyed by accountNetKey (IPv4 / IPv6 /56)
   const markedRows = new Set<string>()          // page ids already reported as semantic dups
   const rowStates = new Map<string, RowState>() // coverage of the newest ROW_POOL pages
   const colCache: { key: string; b: Float32Array; ids: string[]; b64: string }[] = []
-  const issueBytes = tokenBucket(ISSUE_BYTES_PER_SEC, ISSUE_BYTES_BURST)
-  const verifyBudget = tokenBucket(VERIFY_MS_PER_SEC, VERIFY_MS_BURST)
+  // Debt bucket: a job is issued whenever the level is positive and charged in full, so large
+  // jobs are never starved by a stream of small ones; the long-run rate stays at the budget.
+  const issueBytes = tokenBucket(limits.issueBytesPerSec, Math.max(2 * limits.issueBytesPerSec, 256 * 1024))
+  const verifyBudget = tokenBucket(limits.verifyMsPerSec, Math.max(250, 5 * limits.verifyMsPerSec))
   const BIG_IDX = zoneIndex('ABYSSO')
+  const hashSalt = loadHashSalt(dataDir, process.env.LUSCA_HASH_SALT, log)
+  const issuance = createIssuanceLog(dataDir, limits.issuanceLogBytes, limits.issuanceLogKeep, log)
+  const hid = (scope: string, value: string) => hashId(hashSalt, scope, value)
+  const publicKeys = new Map<string, string>()  // ledger key → published key (device ids hashed)
+  let lastEvictAt = 0
   let pendingBytes = 0
   let bigJobs = 0
   let seq = 0
@@ -682,6 +829,18 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     log('error', 'no usable ledger backup found. Running WITHOUT ledger saves — restore ledger.json or restart with LUSCA_LEDGER_RESET=1.')
   }
 
+  /** Ledger key as published (leaderboard, balance lookups): device ids are replaced by a salted hash. */
+  function publicKey(key: string): string {
+    if (!key.startsWith('device:')) return key // wallets and labels are public already
+    let pub = publicKeys.get(key)
+    if (!pub) {
+      if (publicKeys.size >= 10_000) publicKeys.clear()
+      pub = `device:${hid('pub', key)}`
+      publicKeys.set(key, pub)
+    }
+    return pub
+  }
+
   function leaderboard(): LeaderRow[] {
     return [...accounts.values()]
       .filter((a) => a.ink > 0)
@@ -689,7 +848,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       .slice(0, LEADERBOARD_SIZE)
       .map((a, i) => ({
         rank: i + 1,
-        key: a.key,
+        key: publicKey(a.key),
         name: displayName(a),
         wallet: a.wallet,
         ink: round2(a.ink),
@@ -699,17 +858,37 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       }))
   }
 
-  /** Only empty, offline accounts are ever evicted — a balance is never deleted. */
-  function pruneAccounts() {
-    if (accounts.size <= MAX_ACCOUNTS) return
+  /**
+   * Once the ledger is EVICT_AT full, drop accounts holding < EVICT_MAX_INK that have been idle
+   * for limits.accountIdleMs and are not connected, oldest first, down to EVICT_TO of the cap.
+   * Throttled to one scan per EVICT_EVERY_MS. Each eviction is recorded in the issuance log.
+   */
+  function evictIdle(now: number): number {
+    if (accounts.size < Math.floor(limits.maxAccounts * EVICT_AT)) return 0
+    if (now - lastEvictAt < EVICT_EVERY_MS) return 0
+    lastEvictAt = now
     const live = new Set([...peers.values()].map((p) => p.account))
-    const victims = [...accounts.values()].filter((a) => !live.has(a.key) && !(a.ink > 0)).sort((x, y) => x.lastSeen - y.lastSeen)
-    const excess = accounts.size - Math.floor(MAX_ACCOUNTS * 0.9)
-    for (let i = 0; i < excess && i < victims.length; i++) accounts.delete(victims[i].key)
+    const cutoff = now - limits.accountIdleMs
+    const victims: LedgerAccount[] = []
+    for (const a of accounts.values()) if (a.ink < EVICT_MAX_INK && a.lastSeen <= cutoff && !live.has(a.key)) victims.push(a)
+    if (!victims.length) return 0
+    victims.sort((x, y) => x.lastSeen - y.lastSeen || x.ink - y.ink)
+    const n = Math.min(victims.length, accounts.size - Math.floor(limits.maxAccounts * EVICT_TO))
+    let ink = 0
+    for (let i = 0; i < n; i++) {
+      const v = victims[i]
+      accounts.delete(v.key)
+      ink += v.ink
+      issuance.write({ ts: now, ev: 'evict', acct: hid('acct', v.key), kind: v.kind, ink: round2(v.ink), lastSeen: v.lastSeen })
+    }
+    if (n > 0) {
+      markDirty()
+      log('info', `evicted ${n} idle ledger accounts (< ${EVICT_MAX_INK} INK, ${round2(ink)} INK total); ${accounts.size}/${limits.maxAccounts} accounts`)
+    }
+    return n
   }
 
   function serializeLedger(): string {
-    pruneAccounts()
     const file: LedgerFile = {
       version: 1,
       updatedAt: Date.now(),
@@ -829,6 +1008,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
   }
 
   function flushSync() {
+    issuance.flushSync()
     if (!ledgerDirty || loadFailed) return
     try {
       writeLedgerSync(serializeLedger())
@@ -838,18 +1018,24 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     }
   }
 
-  function canCreateAccount(ip: string): boolean {
-    return accounts.size < MAX_ACCOUNTS && newAccounts.count(ip) < MAX_NEW_ACCOUNTS_PER_IP
+  function canCreateAccount(ip: string, now = Date.now()): boolean {
+    if (newAccounts.count(accountNetKey(ip), now) >= limits.newAccountsPerHour) return false
+    if (accounts.size >= limits.maxAccounts) evictIdle(now)
+    return accounts.size < limits.maxAccounts
   }
 
-  /** Ledger accounts are created on the first VERIFIED job only (never at register). */
-  function accountForPeer(peer: Peer, create: boolean): LedgerAccount | null {
+  /**
+   * Ledger accounts are created only by a VERIFIED job worth ≥ MIN_ACCOUNT_INK (never at
+   * register or issue), within the per-network new-account rate and the ledger cap.
+   */
+  function accountForPeer(peer: Peer, earned: number): LedgerAccount | null {
     let a = accounts.get(peer.account)
-    if (!a && create && canCreateAccount(peer.ip)) {
+    if (!a && earned >= MIN_ACCOUNT_INK) {
       const now = Date.now()
+      if (!canCreateAccount(peer.ip, now)) return null
       a = { key: peer.account, kind: peer.accountKind, wallet: peer.info.wallet, label: peer.info.label, ink: 0, flops: 0, jobs: 0, verified: 0, failed: 0, firstSeen: now, lastSeen: now }
       accounts.set(peer.account, a)
-      newAccounts.add(peer.ip, now)
+      newAccounts.add(accountNetKey(peer.ip), now)
     }
     return a ?? null
   }
@@ -947,10 +1133,11 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
   let lastNeuronsAt = 0
   let neuronsTimer: NodeJS.Timeout | null = null
 
+  /** The public neuron list: the top limits.neuronsTop by session INK (then verified jobs, then seniority). */
   function neuronList(): NeuronInfo[] {
-    const list = [...peers.values()].map((p) => ({ ...p.info, ink: round2(p.info.ink) }))
-    list.sort((x, y) => x.connectedAt - y.connectedAt)
-    return list
+    const all = [...peers.values()].map((p) => p.info)
+    all.sort((x, y) => y.ink - x.ink || y.verified - x.verified || x.connectedAt - y.connectedAt)
+    return all.slice(0, limits.neuronsTop).map((n) => ({ ...n, ink: round2(n.ink) }))
   }
 
   function broadcastNeurons() {
@@ -959,7 +1146,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       clearTimeout(neuronsTimer)
       neuronsTimer = null
     }
-    safeEmit({ t: 'neurons', neurons: neuronList().slice(0, MAX_BROADCAST_NEURONS) })
+    safeEmit({ t: 'neurons', neurons: neuronList() })
   }
 
   function neuronsChanged() {
@@ -974,6 +1161,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       // Skip if a change-driven broadcast just went out, so the total stays ≤ 2/s.
       if (Date.now() - lastNeuronsAt >= 1_000) broadcastNeurons()
       sweepIdents(Date.now())
+      evictIdle(Date.now())
     } catch (e) {
       log('error', `heartbeat: ${(e as Error).message}`)
     }
@@ -1045,39 +1233,66 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     return pool
   }
 
-  type BuildResult = { kind: 'job'; job: BuiltJob } | { kind: 'idle' } | { kind: 'error' }
+  type BuildResult = { kind: 'job'; job: BuiltJob } | { kind: 'idle' } | { kind: 'thin'; rows: number } | { kind: 'error' }
 
   /**
    * Build a job from uncovered pairs only: up to JOB_ROWS[zone] unleased rows
    * that share the same coverage position `start`, against the column block
    * [start, min(start + JOB_COLS[zone], max row limit)), excluding the row
    * pages themselves (a page matches itself at 1.0).
+   *
+   * The newest coverage position with at least JOB_ROWS[zone]/2 rows wins (else
+   * the largest group). Unless `allowThin`, a group smaller than that yields
+   * 'thin' instead of a job: a few rows against a full column block costs
+   * nearly the same bytes as a full job for a fraction of the work.
    */
-  function buildJob(peer: Peer, count: number, sizeIdx: number): BuildResult {
+  function buildJob(peer: Peer, count: number, sizeIdx: number, allowThin: boolean): BuildResult {
     const zone = zoneAt(sizeIdx)
     const wantRows = Math.max(1, JOB_ROWS[zone] ?? JOB_ROWS.EPI)
     const wantCols = Math.max(1, JOB_COLS[zone] ?? JOB_COLS.EPI)
+    const fillRows = Math.ceil(wantRows / 2)
     const pool = refreshRows(count)
     if (!pool) return { kind: 'error' }
 
     for (let attempt = 0; attempt < 4; attempt++) {
+      // Pass 1: unleased rows with uncovered pairs, grouped by coverage position (newest first).
+      const groups = new Map<number, number>()
+      for (let k = 0; k < pool.ids.length; k++) {
+        const id = pool.ids[k]
+        const st = typeof id === 'string' ? rowStates.get(id) : undefined
+        if (!st || st.lease) continue
+        if (st.next >= Math.min(st.limit, count)) continue
+        if (!isVec(pool.vecs?.[k])) {
+          st.next = st.limit // unusable vector: never a row
+          continue
+        }
+        groups.set(st.next, (groups.get(st.next) ?? 0) + 1)
+      }
+      if (groups.size === 0) return { kind: 'idle' }
       let start = -1
+      let best = -1
+      let bestN = 0
+      for (const [s, n] of groups) {
+        if (start < 0 && n >= fillRows) start = s // Map keeps first-seen (newest-row) order
+        if (n > bestN) [best, bestN] = [s, n]
+      }
+      if (start < 0) {
+        if (!allowThin) return { kind: 'thin', rows: bestN }
+        start = best
+      }
+
+      // Pass 2: up to wantRows rows at that position.
       let maxLimit = 0
       const rowIds: string[] = []
       const rowVecs: ArrayLike<number>[] = []
       for (let k = 0; k < pool.ids.length && rowIds.length < wantRows; k++) {
         const id = pool.ids[k]
         const st = typeof id === 'string' ? rowStates.get(id) : undefined
-        if (!st || st.lease) continue
+        if (!st || st.lease || st.next !== start) continue
         const limit = Math.min(st.limit, count)
         if (st.next >= limit) continue
         const v = pool.vecs?.[k]
-        if (!isVec(v)) {
-          st.next = st.limit // unusable vector: never a row
-          continue
-        }
-        if (start < 0) start = st.next
-        else if (st.next !== start) continue
+        if (!isVec(v)) continue
         rowIds.push(id)
         rowVecs.push(v)
         maxLimit = Math.max(maxLimit, limit)
@@ -1226,10 +1441,10 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
 
     // A neuron that could never be credited (ledger full / too many new accounts
     // from this address) gets no work rather than unpaid work.
-    if (!accounts.has(peer.account) && !canCreateAccount(peer.ip)) {
+    if (!accounts.has(peer.account) && !canCreateAccount(peer.ip, now)) {
       if (!peer.warnedAccount) {
         peer.warnedAccount = true
-        const wait = Math.max(60_000, newAccounts.retryIn(peer.ip, now))
+        const wait = Math.max(60_000, newAccounts.retryIn(accountNetKey(peer.ip), now))
         safeSend(peer.conn, { t: 'error', msg: `the INK ledger is not accepting new accounts from this address right now — retry in ${Math.ceil(wait / 1000)} s` })
       }
       schedule(peer, 60_000)
@@ -1249,16 +1464,33 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     }
 
     let sizeIdx = Math.min(peer.claimedIdx, peer.rampIdx)
-    if (sizeIdx >= BIG_IDX && bigJobs >= MAX_BIG_JOBS) sizeIdx = BIG_IDX - 1
+    if (sizeIdx >= BIG_IDX && bigJobs >= limits.maxBigJobs) sizeIdx = BIG_IDX - 1
+    while (sizeIdx > 0 && bytesForZone(sizeIdx) > limits.maxPendingBytes) sizeIdx--
     const est = bytesForZone(sizeIdx)
-    if (pendingBytes + est > MAX_PENDING_BYTES || issueBytes.level() < est || verifyBudget.level() < 0) {
-      schedule(peer, BUDGET_RETRY_MS)
+    if (pendingBytes + est > limits.maxPendingBytes || verifyBudget.level() < 0) {
+      schedule(peer, BUDGET_RETRY_MS + randomInt(BUDGET_RETRY_MS))
+      return
+    }
+    const level = issueBytes.level()
+    if (level <= 0) {
+      // Global egress budget in debt: wait about as long as it takes to refill (jittered, so
+      // waiting neurons do not all re-check at once).
+      const refillMs = (-level / limits.issueBytesPerSec) * 1000
+      schedule(peer, Math.min(MAX_BUDGET_WAIT_MS, Math.max(BUDGET_RETRY_MS, refillMs)) + randomInt(BUDGET_RETRY_MS))
       return
     }
 
-    const built = buildJob(peer, count, sizeIdx)
+    const fillWaitLeft = peer.lastIssueAt + limits.jobFillWaitMs - now
+    const built = buildJob(peer, count, sizeIdx, fillWaitLeft <= 0)
     if (built.kind === 'error') {
       schedule(peer, WARMUP_RETRY_MS)
+      return
+    }
+    if (built.kind === 'thin') {
+      // Too few new rows for a worthwhile job yet: hold the request until enough pages
+      // arrive or the fill wait runs out. ("warming up" = queued for both neuron clients.)
+      tellQueued(peer, `corpus warming up — batching new pages into a fuller job; the request stays queued (next job within ${Math.ceil(fillWaitLeft / 1000)} s)`)
+      schedule(peer, Math.max(BUDGET_RETRY_MS, Math.min(IDLE_RETRY_MS, fillWaitLeft)))
       return
     }
     if (built.kind === 'idle') {
@@ -1405,26 +1637,46 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     refreshInfo(peer)
   }
 
-  function pass(peer: Peer, p: PendingJob, reason: string): number {
+  function pass(peer: Peer, p: PendingJob, reason: string, receivedAt: number): number {
     const ink = inkFor(p.flops, p.zoneIdx)
+    const now = Date.now()
     peer.info.verified++
     peer.info.ink += ink
     const id = identOf(idents, peer.strikeKey)
     id.fails = 0
-    id.lastAt = Date.now()
+    id.lastAt = now
     const ipi = ipStrikes.get(peer.ip)
     if (ipi) ipi.fails = 0
     totals.jobsDone++
     totals.jobsVerified++
     totals.inkIssued += ink
     totals.flopsVerified += p.flops
-    const acc = accountForPeer(peer, true)
+    const acc = accountForPeer(peer, ink)
     if (acc) {
       acc.verified++
       acc.ink += ink
       acc.flops += p.flops
-      acc.lastSeen = Date.now()
+      acc.lastSeen = now
     }
+    // Append-only audit trail (salted hashes only; written asynchronously, never read back).
+    issuance.write({
+      ts: now,
+      ev: 'issue',
+      jobId: p.id,
+      acct: hid('acct', peer.account),
+      kind: peer.accountKind,
+      dev: hid('ident', peer.strikeKey),
+      ip: hid('ip', peer.ip),
+      net: hid('net', accountNetKey(peer.ip)),
+      zone: zoneAt(p.zoneIdx),
+      size: zoneAt(p.sizeIdx),
+      rows: p.rows,
+      cols: p.cols,
+      flops: p.flops,
+      ink,
+      rttMs: Math.max(0, receivedAt - p.sentAt),
+      credited: acc !== null,
+    })
     markDirty()
     inkEvent(peer, p.id, ink, true, reason)
     neuronsChanged()
@@ -1484,7 +1736,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       return
     }
     settle(p, true)
-    pass(peer, p, `verified ${v.passed}/${v.checked} rows · ${fmtFlops(p.flops)} · ${ms} ms`)
+    pass(peer, p, `verified ${v.passed}/${v.checked} rows · ${fmtFlops(p.flops)} · ${ms} ms`, receivedAt)
     measure(peer, p, receivedAt)
     reportDups(p, result)
     verifyBudget.take(performance.now() - t0)
@@ -1739,6 +1991,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     }
     if (saving) await saving
     await saveLedger(true)
+    await issuance.close()
   }
 
   return {
@@ -1750,8 +2003,12 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     flushSync,
     ledger: () => ({ updatedAt: Date.now(), totals: { ...totals, inkIssued: round2(totals.inkIssued) }, leaderboard: leaderboard() }),
     balance: (walletOrKey: string) => {
-      const a = accounts.get(walletOrKey) ?? accounts.get(`wallet:${walletOrKey}`)
-      return a ? { ...a, ink: round2(a.ink) } : null
+      const q = typeof walletOrKey === 'string' ? walletOrKey.trim() : ''
+      if (!q) return null
+      const evm = EVM_ADDR_RE.test(q) ? q.toLowerCase() : null
+      const a = accounts.get(q) ?? accounts.get(`wallet:${evm ?? q}`)
+      return a ? { ...a, key: publicKey(a.key), ink: round2(a.ink) } : null
     },
+    limits: () => ({ ...limits }),
   }
 }

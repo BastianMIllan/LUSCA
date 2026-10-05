@@ -11,12 +11,18 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
+import type { TLSSocket } from 'node:tls'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
 import type { ClientMsg, Hello, ModelInfo, SectorInfo, ServerMsg, Stats } from '../shared/protocol.ts'
 import { SECTORS } from '../shared/sectors.ts'
 import { SPAWN_TTL_MS, type CoordinatorApi, type CrawlerApi, type Emit, type NeuronConn, type TrainerApi } from './contracts.ts'
 import type { LuscaCoordinator } from './neurons/coordinator.ts'
 import { parseV6 } from './crawler/netguard.ts'
+import { BOT_CONTACT, BOT_FROM, ROBOTS_UA, USER_AGENT } from './crawler/util.ts'
+
+/** GET /api/bot: who LuscaBot is and where site owners reach its operator (env LUSCA_BOT_CONTACT). */
+const BOT_INFO = { userAgent: USER_AGENT, robotsToken: ROBOTS_UA, contact: BOT_CONTACT || null, from: BOT_FROM }
 
 // ─── logging ────────────────────────────────────────────────────────────────
 
@@ -75,15 +81,67 @@ export interface HubOptions {
   /** Serve dist/ even when NODE_ENV=development. */
   forceStatic?: boolean
   /**
-   * Trust X-Forwarded-For for client IPs (behind a reverse proxy): `true` / 1 = take
-   * the rightmost entry (appended by our proxy), N = the N-th from the right (N
-   * proxies in a chain). Honoured only for requests arriving from `trustedProxies`.
+   * Trust X-Forwarded-For for client IPs (behind a reverse proxy). 0 / false = never.
+   * N ≥ 1 = walking X-Forwarded-For from the right, skip entries inside `trustedProxies`
+   * (our own proxy hops) and take the N-th untrusted entry as the client — with 1 that
+   * is "rightmost untrusted". Honoured only for requests whose socket peer is itself
+   * inside `trustedProxies`. See resolveClientAddress().
    */
   trustProxy?: boolean | number
-  /** Addresses of the reverse proxies allowed to set X-Forwarded-For (default: loopback). */
+  /**
+   * Reverse-proxy addresses: IPs, CIDR ranges (IPv4 + IPv6) or the keywords `loopback`,
+   * `private` (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, fe80::/10) and
+   * `cloudflare` (Cloudflare's published edge ranges). Empty → `loopback` + `private`.
+   */
   trustedProxies?: string[]
   /** Extra allowed CORS origins in addition to localhost ones. */
   corsOrigins?: string[]
+  /** Socket / buffer / stream caps (defaults: DEFAULT_HUB_LIMITS, sized for a 2 GB instance). */
+  limits?: Partial<HubLimits>
+  /** Response security headers. */
+  security?: {
+    /** Content-Security-Policy: 'on' (default), 'report' (Report-Only) or 'off'. */
+    csp?: 'on' | 'report' | 'off'
+    /** Strict-Transport-Security max-age in seconds for https requests (0 = no header). */
+    hstsMaxAge?: number
+  }
+  /** Extra health checks (ledger, checkpoint, disk) merged into /api/health. */
+  health?: () => HealthReport
+}
+
+export interface HubLimits {
+  /** WebSocket clients in total. */
+  maxClients: number
+  /** WebSocket clients per client address (IPv6: per /64). */
+  maxClientsPerIp: number
+  /** Bytes queued on all sockets together before non-essential traffic is shed and jobs are deferred. */
+  totalBufferBytes: number
+  /** Per-socket backlog beyond which a client is terminated (plus the size of a neuron job in flight). */
+  hardBufferBytes: number
+  /** Broadcast stream budget per client in bytes/s (0 = unlimited); trace/discover are dropped first. */
+  wsMaxBytesPerSec: number
+  /** Per-address requests per minute to /api/ledger, /api/neurons and /api/agents/:id/traces. */
+  readsPerMin: number
+  /** Event-loop delay p99 (ms) above which /api/health reports degraded. */
+  lagP99Ms: number
+}
+
+/** Defaults sized for Render Standard (1 CPU / 2 GB). */
+export const DEFAULT_HUB_LIMITS: HubLimits = {
+  maxClients: 1_000,
+  maxClientsPerIp: 16,
+  totalBufferBytes: 128 * 1024 * 1024,
+  hardBufferBytes: 8 * 1024 * 1024,
+  wsMaxBytesPerSec: 24 * 1024,
+  readsPerMin: 120,
+  lagP99Ms: 500,
+}
+
+export interface HealthReport {
+  /** Short machine-readable codes, e.g. 'ledger-save-failing'. Empty when healthy. */
+  degraded: string[]
+  /** Details shown under `checks` in /api/health. */
+  checks?: Record<string, unknown>
 }
 
 export interface Hub {
@@ -107,15 +165,37 @@ const emptySectors = (): SectorInfo[] => SECTORS.map((s) => ({ id: s.id, pages: 
 
 const BODY_LIMIT = 16 * 1024
 const WS_MAX_PAYLOAD = 1024 * 1024        // inbound; job results are a few KB
-const SOFT_BUFFER = 4 * 1024 * 1024       // above this, skip non-essential / snapshot messages for that client
-const HARD_BUFFER = 20 * 1024 * 1024      // above this the client is hopelessly behind → terminate (largest job ≈ 11.6 MB)
-const SLOW_CLIENT_MS = 30_000             // continuously above SOFT_BUFFER this long → terminate
-const TOTAL_BUFFER_LIMIT = 512 * 1024 * 1024 // all clients together: shed non-essential traffic, defer neuron jobs
+// Per-socket backlog caps (soft / hard) and the all-clients total come from HubLimits.
+// The soft cap (skip non-essential / snapshot messages for that client) is min(4 MB, hard / 2).
+const SLOW_CLIENT_MS = 30_000             // continuously above the soft cap this long → terminate
+const JOB_ALLOWANCE_MS = 120_000          // a neuron job this recent raises that socket's caps by its size
 const HEARTBEAT_MS = 30_000
 const STATS_MS = 1_000
-const MAX_CLIENTS = 2_000
-const MAX_CLIENTS_PER_IP = 64
+const HEALTH_TICK_MS = 10_000
+const HEALTH_CACHE_MS = 1_000
+const LOOP_WINDOW_MS = 60_000             // event-loop delay percentiles are reported over this window
+const LOOP_RESOLUTION_MS = 20
+const READ_CACHE_MS = 2_000               // /api/ledger, /api/neurons, traces: shared snapshot this old at most
+const READ_CACHE_MAX = 64
 const NON_ESSENTIAL = new Set<ServerMsg['t']>(['trace', 'agent', 'discover', 'reject'])
+/**
+ * Per-client stream budget: a message of type t is sent only if the client's byte bucket
+ * stays at or above STREAM_RESERVE[t] × burst afterwards. Trace / discover need half the
+ * bucket left, so they are the first to go; snapshots may overdraw. Unlisted types: 0.
+ * 'ink' is always delivered (charged, never withheld): a browser neuron credits its INK
+ * and paces its job loop on its own 'ink' event. Direct messages (hello, job, neuron.ok,
+ * error) bypass the bucket.
+ */
+const STREAM_RESERVE: Partial<Record<ServerMsg['t'], number>> = {
+  trace: 0.5,
+  discover: 0.5,
+  reject: 0.35,
+  agent: 0.2,
+  stats: -0.5,
+  neurons: -0.5,
+  ink: Number.NEGATIVE_INFINITY,
+}
+const STREAM_BURST_S = 2                   // bucket holds this many seconds of budget
 /** Snapshots replaced by the next one: skipped (not queued) for a backed-up client. */
 const SNAPSHOT = new Set<ServerMsg['t']>(['stats', 'neurons'])
 const DIRECT_ONLY = new Set<ServerMsg['t']>(['job', 'neuron.ok'])
@@ -171,9 +251,157 @@ export function ipKey(raw: string): string {
   return ip || 'unknown'
 }
 
-function isLoopbackAddr(ip: string): boolean {
-  const s = ip.replace(/^::ffff:/i, '')
-  return s === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s)
+// ─── proxy trust (X-Forwarded-For) ──────────────────────────────────────────
+
+/** A parsed address: IPv4 as 4 bytes, IPv6 as 16 (IPv4-mapped IPv6 is folded to IPv4). */
+export interface Addr {
+  v: 4 | 6
+  b: Uint8Array
+  text: string
+}
+
+/** A CIDR range (`bits` leading bits of `b` must match). */
+export interface Cidr {
+  v: 4 | 6
+  b: Uint8Array
+  bits: number
+  src: string
+}
+
+const PROXY_KEYWORDS: Record<string, string[]> = {
+  loopback: ['127.0.0.0/8', '::1/128'],
+  // Not routable on the public internet, so only infrastructure (a PaaS load balancer) can be the peer.
+  private: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7', 'fe80::/10'],
+  // https://www.cloudflare.com/ips/ — only for a service that sits behind Cloudflare.
+  cloudflare: [
+    '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
+    '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+    '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+    '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+  ],
+}
+export const DEFAULT_TRUSTED_PROXIES = ['loopback', 'private']
+/** X-Forwarded-For entries examined at most (from the right). */
+const MAX_XFF_WALK = 32
+
+/** Parse "1.2.3.4", "1.2.3.4:5678", "[2001:db8::1]:443", "::ffff:1.2.3.4", "fe80::1%eth0". */
+export function parseAddr(raw: string): Addr | null {
+  let s = raw.trim()
+  if (!s) return null
+  const bracket = /^\[([^\]]+)\](?::\d{1,5})?$/.exec(s)
+  if (bracket) s = bracket[1]
+  else if (/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(s)) s = s.slice(0, s.lastIndexOf(':'))
+  s = s.replace(/%[\w.-]*$/, '')
+  const fam = isIP(s)
+  if (fam === 4) {
+    const b = Uint8Array.from(s.split('.').map(Number))
+    return { v: 4, b, text: Array.from(b).join('.') }
+  }
+  if (fam !== 6) return null
+  const h = parseV6(s)
+  if (!h) return null
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) {
+    const b = Uint8Array.of(h[6] >> 8, h[6] & 0xff, h[7] >> 8, h[7] & 0xff)
+    return { v: 4, b, text: Array.from(b).join('.') }
+  }
+  const b = new Uint8Array(16)
+  h.forEach((x, i) => {
+    b[2 * i] = x >> 8
+    b[2 * i + 1] = x & 0xff
+  })
+  return { v: 6, b, text: s.toLowerCase() }
+}
+
+/** Parse "10.0.0.0/8", "2001:db8::/32" or a bare address (a /32 or /128). */
+export function parseCidr(raw: string): Cidr | null {
+  const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(raw.trim())
+  if (!m) return null
+  const a = parseAddr(m[1])
+  if (!a) return null
+  const max = a.v === 4 ? 32 : 128
+  let bits = m[2] === undefined ? max : Number(m[2])
+  if (a.v === 4 && m[1].includes(':') && m[2] !== undefined) bits -= 96 // ::ffff:10.0.0.0/104 → 10.0.0.0/8
+  if (!Number.isInteger(bits) || bits < 0 || bits > max) return null
+  return { v: a.v, b: a.b, bits, src: raw.trim() }
+}
+
+/** Expand keywords and parse every entry; unparseable entries are returned in `invalid`. */
+export function parseTrustedProxies(list: readonly string[]): { ranges: Cidr[]; invalid: string[]; keywords: string[]; explicit: string[] } {
+  const ranges: Cidr[] = []
+  const invalid: string[] = []
+  const keywords: string[] = []
+  const explicit: string[] = []
+  for (const raw of list) {
+    const s = raw.trim()
+    if (!s) continue
+    const kw = PROXY_KEYWORDS[s.toLowerCase()]
+    if (kw) {
+      keywords.push(s.toLowerCase())
+      for (const r of kw) ranges.push(parseCidr(r)!)
+      continue
+    }
+    const c = parseCidr(s)
+    if (c) {
+      ranges.push(c)
+      explicit.push(c.src)
+    } else invalid.push(s)
+  }
+  return { ranges, invalid, keywords, explicit }
+}
+
+export function inCidr(a: Addr, c: Cidr): boolean {
+  if (a.v !== c.v) return false
+  for (let i = 0, bits = c.bits; bits > 0; i++, bits -= 8) {
+    const mask = bits >= 8 ? 0xff : (0xff << (8 - bits)) & 0xff
+    if ((a.b[i] & mask) !== (c.b[i] & mask)) return false
+  }
+  return true
+}
+
+export function inRanges(a: Addr | null, ranges: readonly Cidr[]): boolean {
+  return !!a && ranges.some((c) => inCidr(a, c))
+}
+
+const CLOUDFLARE_RANGES = parseTrustedProxies(['cloudflare']).ranges
+
+/**
+ * The client address of a request (normalized text, not yet reduced by ipKey).
+ *
+ * Each proxy APPENDS the address it received the connection from, so X-Forwarded-For
+ * read right-to-left is the chain that ends at our socket peer. Only when the peer is a
+ * trusted proxy (and hops > 0) is the header read at all. Walking it from the right,
+ * entries inside `trusted` are our own proxy hops and are skipped; the `hops`-th
+ * untrusted entry is the client (hops = 1: rightmost untrusted). Entries further left
+ * were written by the client and are never used. When the header runs out, or holds
+ * an unparseable entry, the leftmost entry examined so far is the answer.
+ */
+export function resolveClientAddress(peerRaw: string | undefined, xff: string | string[] | undefined, hops: number, trusted: readonly Cidr[]): string {
+  const peer = parseAddr(peerRaw ?? '')
+  if (!peer) return (peerRaw ?? '').replace(/^::ffff:/i, '') || 'unknown'
+  if (hops <= 0 || !inRanges(peer, trusted)) return peer.text
+  const list = (Array.isArray(xff) ? xff.join(',') : (xff ?? '')).split(',')
+  let pick = peer.text
+  let untrusted = 0
+  for (let i = list.length - 1, seen = 0; i >= 0 && seen < MAX_XFF_WALK; i--) {
+    const s = list[i].trim()
+    if (!s) continue
+    seen++
+    const a = parseAddr(s)
+    if (!a) break // garbage: nothing to its left can be attributed to a proxy we trust
+    pick = a.text
+    if (inRanges(a, trusted)) continue
+    if (++untrusted >= hops) break
+  }
+  return pick
+}
+
+/** Header value(s) as one string, truncated for logging. */
+function headerForLog(v: string | string[] | undefined, max: number): string {
+  if (v === undefined) return '-'
+  const s = Array.isArray(v) ? v.join(', ') : v
+  // eslint-disable-next-line no-control-regex -- keep log lines single-line and printable
+  const clean = s.replace(/[\u0000-\u001f\u007f]/g, '?')
+  return clean.length > max ? `${clean.slice(0, max)}…(${clean.length} chars)` : clean
 }
 
 class HttpError extends Error {
@@ -268,11 +496,27 @@ interface Client {
   refillAt: number
   dropped: number
   connectedAt: number
-  /** Since when the socket has been continuously above SOFT_BUFFER (0 = not). */
+  /** Since when the socket has been continuously above the soft cap (0 = not). */
   overSoftSince: number
+  /** Stream budget bucket (bytes) and when it was last refilled. */
+  budget: number
+  budgetAt: number
+  /** Broadcast messages withheld by the stream budget. */
+  throttled: number
+  /** Size and time of the last neuron job sent: the backlog it creates is expected, not a stall. */
+  jobBytes: number
+  jobAt: number
 }
 
 export function createHub(opts: HubOptions): Hub {
+  const L: HubLimits = { ...DEFAULT_HUB_LIMITS, ...Object.fromEntries(Object.entries(opts.limits ?? {}).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) }
+  const HARD_BUFFER = Math.max(1024 * 1024, L.hardBufferBytes)
+  const SOFT_BUFFER = Math.min(4 * 1024 * 1024, Math.floor(HARD_BUFFER / 2))
+  const TOTAL_BUFFER_LIMIT = Math.max(HARD_BUFFER, L.totalBufferBytes)
+  const STREAM_RATE = Math.max(0, L.wsMaxBytesPerSec) // bytes/s, 0 = unlimited
+  const STREAM_BURST = STREAM_RATE * STREAM_BURST_S
+  const cspMode = opts.security?.csp ?? 'on'
+  const hstsMaxAge = Math.max(0, Math.floor(opts.security?.hstsMaxAge ?? 15_552_000))
   let modules: Modules | null = null
   const clients = new Set<Client>()
   const perIp = new Map<string, number>()
@@ -284,12 +528,15 @@ export function createHub(opts: HubOptions): Hub {
   const helloLimit = createLimiter(60_000, 60)
   const statsLimit = createLimiter(60_000, 120)
   const wsConnectLimit = createLimiter(10_000, 20)
-  const limiters = [spawnLimit, spawnLiveLimit, spawnGlobalLimit, generateLimit, pagesLimit, helloLimit, statsLimit, wsConnectLimit]
+  const readLimit = createLimiter(60_000, Math.max(1, Math.floor(L.readsPerMin)))
+  const limiters = [spawnLimit, spawnLiveLimit, spawnGlobalLimit, generateLimit, pagesLimit, helloLimit, statsLimit, wsConnectLimit, readLimit]
   let generating = 0
   let shuttingDown = false
   let statsTimer: NodeJS.Timeout | null = null
   let heartbeatTimer: NodeJS.Timeout | null = null
+  let healthTimer: NodeJS.Timeout | null = null
   let agentTimer: NodeJS.Timeout | null = null
+  let throttledTotal = 0
   const pendingAgents = new Map<number, ServerMsg>()
   let totalBuffered = 0
   let sendWindowAt = 0
@@ -302,7 +549,10 @@ export function createHub(opts: HubOptions): Hub {
   const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9-]+\.localhost)(:\d{1,5})?$/i
   const LOCAL_HOST_HEADER = /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|[a-z0-9-]+\.localhost)(:\d{1,5})?$/i
   const trustHops = typeof opts.trustProxy === 'number' ? Math.max(0, Math.floor(opts.trustProxy)) : opts.trustProxy ? 1 : 0
-  const trustedProxies = new Set((opts.trustedProxies ?? []).map((s) => s.trim().replace(/^::ffff:/i, '')).filter(Boolean))
+  const proxyList = (opts.trustedProxies ?? []).map((s) => s.trim()).filter(Boolean)
+  const trust = parseTrustedProxies(proxyList.length ? proxyList : DEFAULT_TRUSTED_PROXIES)
+  const trustsCloudflare = trust.keywords.includes('cloudflare')
+  let proxyObserved = false
 
   const distDir = opts.distDir ? path.resolve(opts.distDir) : null
   const staticEnabled = !!distDir && (opts.forceStatic || process.env.NODE_ENV !== 'development')
@@ -364,13 +614,22 @@ export function createHub(opts: HubOptions): Hub {
 
   // ── websocket fan-out ──
 
+  /** Bytes of a recent neuron job still allowed on top of a socket's caps (the coordinator sends one only to an idle socket). */
+  function jobAllowance(c: Client, now: number): number {
+    return c.jobBytes && now - c.jobAt < JOB_ALLOWANCE_MS ? c.jobBytes : 0
+  }
+
+  /** false (and the client is terminated) when its backlog is past the hard cap. */
+  function checkHard(c: Client, buffered: number, now: number): boolean {
+    if (buffered <= HARD_BUFFER + jobAllowance(c, now)) return true
+    log.warn('ws', `terminating ${c.id} (${c.ip}): ${(buffered / 1048576).toFixed(1)} MB backlog`)
+    c.ws.terminate()
+    return false
+  }
+
   function sendRaw(c: Client, data: string) {
     if (c.ws.readyState !== WebSocket.OPEN) return
-    if (c.ws.bufferedAmount > HARD_BUFFER) {
-      log.warn('ws', `terminating ${c.id} (${c.ip}): ${(c.ws.bufferedAmount / 1048576).toFixed(0)} MB backlog`)
-      c.ws.terminate()
-      return
-    }
+    if (!checkHard(c, c.ws.bufferedAmount, Date.now())) return
     c.ws.send(data, (err) => {
       if (err) logThrottled('ws.send', err)
     })
@@ -385,6 +644,25 @@ export function createHub(opts: HubOptions): Hub {
       return
     }
     sendRaw(c, data)
+    if (msg.t === 'job') {
+      c.jobBytes = data.length // base64 + ASCII ids: length = bytes
+      c.jobAt = Date.now()
+    }
+  }
+
+  /** Per-client stream budget (token bucket in bytes). true = send it and charge `cost`. */
+  function spend(c: Client, cost: number, reserve: number, now: number): boolean {
+    if (STREAM_RATE <= 0) return true
+    c.budget = Math.min(STREAM_BURST, c.budget + ((now - c.budgetAt) / 1000) * STREAM_RATE)
+    c.budgetAt = now
+    // A snapshot bigger than the whole bucket still goes out whenever the bucket is full.
+    if (c.budget - cost >= reserve * STREAM_BURST || (reserve <= 0 && c.budget >= STREAM_BURST)) {
+      c.budget -= cost
+      return true
+    }
+    c.throttled++
+    throttledTotal++
+    return false
   }
 
   /** Account `cost` sends in the current 1 s window; false when the window budget is spent. */
@@ -407,19 +685,21 @@ export function createHub(opts: HubOptions): Hub {
     if (skippable && (totalBuffered > TOTAL_BUFFER_LIMIT || !budget(clients.size, false))) return
     if (!skippable) budget(clients.size, true)
     const data = JSON.stringify(msg) // serialize once for every client
+    const cost = STREAM_RATE > 0 ? Buffer.byteLength(data) : 0
+    const reserve = STREAM_RESERVE[msg.t] ?? 0
+    const now = Date.now()
     for (const c of clients) {
       if (c.ws.readyState !== WebSocket.OPEN) continue
       const buffered = c.ws.bufferedAmount
-      if (buffered > HARD_BUFFER) {
-        log.warn('ws', `terminating ${c.id} (${c.ip}): ${(buffered / 1048576).toFixed(0)} MB backlog`)
-        c.ws.terminate()
-        continue
-      }
+      if (!checkHard(c, buffered, now)) continue
       if ((skippable || snapshot) && buffered > SOFT_BUFFER) {
         c.dropped++
         continue
       }
-      sendRaw(c, data)
+      if (!spend(c, cost, reserve, now)) continue
+      c.ws.send(data, (err) => {
+        if (err) logThrottled('ws.send', err)
+      })
     }
   }
 
@@ -500,6 +780,12 @@ export function createHub(opts: HubOptions): Hub {
       dropped: 0,
       connectedAt: Date.now(),
       overSoftSince: 0,
+      // The hello is not charged: the stream starts with a full bucket.
+      budget: STREAM_BURST,
+      budgetAt: Date.now(),
+      throttled: 0,
+      jobBytes: 0,
+      jobAt: 0,
     }
     clients.add(client)
     perIp.set(ip, (perIp.get(ip) ?? 0) + 1)
@@ -556,16 +842,181 @@ export function createHub(opts: HubOptions): Hub {
   // ── http ──
 
   function clientIp(req: http.IncomingMessage): string {
-    const peer = (req.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/i, '')
-    if (trustHops > 0 && (trustedProxies.size ? trustedProxies.has(peer) : isLoopbackAddr(peer))) {
-      // Each proxy APPENDS the address it saw, so only the rightmost N entries are trustworthy;
-      // anything further left is whatever the client chose to send.
-      const xff = req.headers['x-forwarded-for']
-      const list = (Array.isArray(xff) ? xff.join(',') : (xff ?? '')).split(',').map((s) => s.trim()).filter(Boolean)
-      const pick = list[list.length - trustHops]
-      if (pick && isIP(pick.replace(/^\[|\]$/g, ''))) return ipKey(pick)
+    return ipKey(resolveClientAddress(req.socket.remoteAddress, req.headers['x-forwarded-for'], trustHops, trust.ranges))
+  }
+
+  /** Socket peer is a proxy we take X-Forwarded-* headers from. */
+  function fromTrustedProxy(req: http.IncomingMessage): boolean {
+    return trustHops > 0 && inRanges(parseAddr(req.socket.remoteAddress ?? ''), trust.ranges)
+  }
+
+  /**
+   * Once per process, on the first request that carries X-Forwarded-For: log what the proxy
+   * sent and what we made of it, so the hop count can be confirmed on the real deployment.
+   */
+  function observeProxy(req: http.IncomingMessage) {
+    if (proxyObserved || req.headers['x-forwarded-for'] === undefined) return
+    proxyObserved = true
+    try {
+      const h = req.headers
+      const peerRaw = req.socket.remoteAddress ?? 'unknown'
+      const resolved = resolveClientAddress(peerRaw, h['x-forwarded-for'], trustHops, trust.ranges)
+      log.info(
+        'proxy',
+        `first forwarded request: remoteAddress=${peerRaw} x-forwarded-for="${headerForLog(h['x-forwarded-for'], 200)}" ` +
+          `x-forwarded-proto=${headerForLog(h['x-forwarded-proto'], 20)} cf-connecting-ip=${headerForLog(h['cf-connecting-ip'], 60)} ` +
+          `true-client-ip=${headerForLog(h['true-client-ip'], 60)} x-real-ip=${headerForLog(h['x-real-ip'], 60)} → client ${resolved} (key ${ipKey(resolved)})`,
+      )
+      if (trustHops === 0) {
+        log.warn('proxy', 'X-Forwarded-For is present but LUSCA_TRUST_PROXY=0: every visitor is keyed on the proxy address, so per-IP limits are site-wide')
+      } else if (!fromTrustedProxy(req)) {
+        log.warn('proxy', `peer ${peerRaw} is outside LUSCA_TRUSTED_PROXIES, so X-Forwarded-For is ignored — add its range if it is your proxy`)
+      } else if (!trustsCloudflare && inRanges(parseAddr(resolved), CLOUDFLARE_RANGES)) {
+        log.warn('proxy', `the client resolved to a Cloudflare edge address (${resolved}): raise LUSCA_TRUST_PROXY by one, or add "cloudflare" to LUSCA_TRUSTED_PROXIES`)
+      } else if (inRanges(parseAddr(resolved), trust.ranges)) {
+        log.warn('proxy', `the client resolved to a trusted proxy address (${resolved}): X-Forwarded-For holds no untrusted hop — check LUSCA_TRUSTED_PROXIES`)
+      }
+    } catch (e) {
+      logThrottled('proxy.observe', e)
     }
-    return ipKey(peer)
+  }
+
+  // ── security headers ──
+
+  /** The request reached the outside of our proxy chain over TLS. */
+  function viaHttps(req: http.IncomingMessage): boolean {
+    if ((req.socket as TLSSocket).encrypted) return true
+    if (!fromTrustedProxy(req)) return false
+    const xfp = req.headers['x-forwarded-proto']
+    const first = (Array.isArray(xfp) ? xfp[0] : (xfp ?? '')).split(',')[0].trim().toLowerCase()
+    return first === 'https'
+  }
+
+  const CSP_BASE = [
+    "default-src 'self'",
+    "script-src 'self'",
+    // React and three.js write inline style attributes.
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "media-src 'self' blob:",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+  ]
+
+  function cspFor(req: http.IncomingMessage): string {
+    // 'self' covers same-origin ws:/wss: only in CSP3 browsers: name the socket origin explicitly too.
+    const host = req.headers.host ?? ''
+    const connect = /^[a-z0-9.-]+(:\d{1,5})?$|^\[[0-9a-f:.]+\](:\d{1,5})?$/i.test(host) ? `connect-src 'self' ws://${host} wss://${host}` : "connect-src 'self'"
+    return [...CSP_BASE, connect].join('; ')
+  }
+
+  function applySecurityHeaders(req: http.IncomingMessage, res: http.ServerResponse) {
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    if (hstsMaxAge > 0 && viaHttps(req)) res.setHeader('Strict-Transport-Security', `max-age=${hstsMaxAge}`)
+    if (cspMode !== 'off') res.setHeader(cspMode === 'report' ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy', cspFor(req))
+  }
+
+  // ── health ──
+
+  const loopMon = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS })
+  let loopWindowAt = Date.now()
+  let loopLast: { p50Ms: number; p99Ms: number; maxMs: number } | null = null
+  let healthCache: { at: number; json: string } | null = null
+  let lastDegraded = ''
+
+  /** Delay beyond the sampling interval, in ms (the histogram records whole tick intervals). */
+  const lagMs = (ns: number) => Math.max(0, Math.round(ns / 1e6 - LOOP_RESOLUTION_MS))
+
+  function loopStats() {
+    const now = Date.now()
+    const cur = loopMon.count > 0 ? { p50Ms: lagMs(loopMon.percentile(50)), p99Ms: lagMs(loopMon.percentile(99)), maxMs: lagMs(loopMon.max) } : null
+    if (now - loopWindowAt >= LOOP_WINDOW_MS) {
+      loopLast = cur
+      loopMon.reset()
+      loopWindowAt = now
+    }
+    const pick = (k: 'p50Ms' | 'p99Ms' | 'maxMs') => Math.max(cur?.[k] ?? 0, loopLast?.[k] ?? 0)
+    return { p50Ms: pick('p50Ms'), p99Ms: pick('p99Ms'), maxMs: pick('maxMs'), windowS: LOOP_WINDOW_MS / 1000 }
+  }
+
+  function buildHealth() {
+    const mem = process.memoryUsage()
+    const degraded: string[] = []
+    const eventLoop = loopStats()
+    if (eventLoop.p99Ms > L.lagP99Ms) degraded.push('event-loop-lag')
+    let checks: Record<string, unknown> = {}
+    if (opts.health) {
+      const extra = safe<HealthReport>('health', () => opts.health!(), { degraded: [] })
+      degraded.push(...(Array.isArray(extra.degraded) ? extra.degraded : []))
+      checks = { ...(extra.checks ?? {}) }
+    }
+    if (!modules) degraded.push('starting')
+    if (shuttingDown) degraded.push('shutting-down')
+    let throttledClients = 0
+    for (const c of clients) if (c.throttled > 0) throttledClients++
+    return {
+      ok: !!modules && !shuttingDown,
+      status: degraded.length ? 'degraded' : 'ok',
+      degraded,
+      uptime: Math.round((Date.now() - startedAt) / 1000),
+      clients: clients.size,
+      stats: buildStats(),
+      model: modules ? safe('trainer.info', () => modules!.trainer.info(), EMPTY_MODEL) : EMPTY_MODEL,
+      memory: { rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576), externalMB: Math.round((mem.external + mem.arrayBuffers) / 1048576) },
+      checks: {
+        ...checks,
+        eventLoop: { ...eventLoop, limitMs: L.lagP99Ms },
+        sockets: {
+          bufferedMB: Math.round((totalBuffered / 1048576) * 10) / 10,
+          limitMB: Math.round(TOTAL_BUFFER_LIMIT / 1048576),
+          streamKBps: Math.round(STREAM_RATE / 1024),
+          throttledMsgs: throttledTotal,
+          throttledClients,
+        },
+      },
+      node: process.version,
+      ts: Date.now(),
+    }
+  }
+
+  /** Health JSON, rebuilt at most once per second; logs whenever the degraded set changes. */
+  function healthJson(): string {
+    const now = Date.now()
+    if (healthCache && now - healthCache.at < HEALTH_CACHE_MS) return healthCache.json
+    const h = buildHealth()
+    const key = h.degraded.join(',')
+    if (key !== lastDegraded) {
+      if (key) log.warn('health', `degraded: ${key}`)
+      else if (lastDegraded) log.info('health', 'recovered')
+      lastDegraded = key
+    }
+    const json = JSON.stringify(h)
+    healthCache = { at: now, json }
+    return json
+  }
+
+  // ── cached read endpoints ──
+
+  const readCache = new Map<string, { at: number; json: string }>()
+
+  /** Serialized `build()`, shared by every caller for READ_CACHE_MS. */
+  function cachedJson(key: string, build: () => unknown): string {
+    const now = Date.now()
+    const hit = readCache.get(key)
+    if (hit && now - hit.at < READ_CACHE_MS) return hit.json
+    const json = JSON.stringify(build())
+    readCache.delete(key)
+    readCache.set(key, { at: now, json })
+    while (readCache.size > READ_CACHE_MAX) readCache.delete(readCache.keys().next().value as string)
+    return json
   }
 
   /** Same-host, localhost, or explicitly configured origin. */
@@ -714,18 +1165,18 @@ export function createHub(opts: HubOptions): Hub {
     }
 
     if (p === '/api/health') {
+      // Always 200 while the process serves (the platform health check); problems are listed in `degraded`.
+      // Not rate-limited: the platform's checker must never see a 429. Cached for 1 s instead.
       allow(['GET', 'HEAD'])
-      const mem = process.memoryUsage()
-      return sendJson(req, res, 200, {
-        ok: !!modules && !shuttingDown,
-        uptime: Math.round((Date.now() - startedAt) / 1000),
-        clients: clients.size,
-        stats: buildStats(),
-        model: modules ? safe('trainer.info', () => modules!.trainer.info(), EMPTY_MODEL) : EMPTY_MODEL,
-        memory: { rssMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576) },
-        node: process.version,
-        ts: Date.now(),
-      })
+      return sendJsonText(req, res, 200, healthJson())
+    }
+
+    if (p === '/api/bot') {
+      // Crawler identity for /privacy, /terms and the docs: LUSCA_BOT_CONTACT feeds the
+      // user-agent, the From: header and this published takedown contact at once.
+      allow(['GET', 'HEAD'])
+      limit(statsLimit, req, 'stats')
+      return sendJson(req, res, 200, BOT_INFO, { 'Cache-Control': 'public, max-age=300' })
     }
 
     if (p === '/api/stats') {
@@ -738,9 +1189,10 @@ export function createHub(opts: HubOptions): Hub {
     if (traceMatch) {
       allow(['GET', 'HEAD'])
       const m = requireModules()
+      limit(readLimit, req, 'read')
       const id = Number(traceMatch[1])
       const n = Math.min(200, Math.max(1, Number(url.searchParams.get('n')) || 200))
-      return sendJson(req, res, 200, safe('crawler.agentTraces', () => m.crawler.agentTraces(id, n), []))
+      return sendJsonText(req, res, 200, cachedJson(`traces:${id}:${n}`, () => safe('crawler.agentTraces', () => m.crawler.agentTraces(id, n), [])))
     }
 
     if (p === '/api/pages') {
@@ -842,19 +1294,24 @@ export function createHub(opts: HubOptions): Hub {
     if (p === '/api/ledger') {
       allow(['GET', 'HEAD'])
       const m = requireModules()
+      limit(readLimit, req, 'read')
       const wallet = url.searchParams.get('wallet')
       if (wallet) {
         const acc = m.coordinator.balance ? safe('coordinator.balance', () => m.coordinator.balance!(wallet.slice(0, 128)), null) : null
         return sendJson(req, res, 200, { wallet, account: acc })
       }
-      const snap = m.coordinator.ledger ? safe('coordinator.ledger', () => m.coordinator.ledger!(), null) : null
-      return sendJson(req, res, 200, snap ?? { updatedAt: Date.now(), totals: null, leaderboard: [] })
+      // The leaderboard sorts every account: build it at most once per READ_CACHE_MS for everyone.
+      return sendJsonText(req, res, 200, cachedJson('ledger', () => {
+        const snap = m.coordinator.ledger ? safe('coordinator.ledger', () => m.coordinator.ledger!(), null) : null
+        return snap ?? { updatedAt: Date.now(), totals: null, leaderboard: [] }
+      }))
     }
 
     if (p === '/api/neurons') {
       allow(['GET', 'HEAD'])
       const m = requireModules()
-      return sendJson(req, res, 200, safe('coordinator.neurons', () => m.coordinator.neurons(), []))
+      limit(readLimit, req, 'read')
+      return sendJsonText(req, res, 200, cachedJson('neurons', () => safe('coordinator.neurons', () => m.coordinator.neurons(), [])))
     }
 
     throw new HttpError(404, 'not found')
@@ -954,6 +1411,8 @@ export function createHub(opts: HubOptions): Hub {
         url = new URL('http://localhost/')
       }
       try {
+        observeProxy(req)
+        applySecurityHeaders(req, res)
         if (!hostAllowed(req)) throw new HttpError(421, 'unexpected Host header')
         applyCors(req, res)
         const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/')
@@ -1010,8 +1469,9 @@ export function createHub(opts: HubOptions): Hub {
     // WebSockets are not covered by CORS: check Origin here (no Origin = Node CLI neuron, allowed).
     const origin = req.headers.origin
     if (origin && !originAllowed(origin, req.headers.host)) return reject(403, 'Forbidden')
+    observeProxy(req)
     const ip = clientIp(req)
-    if (clients.size >= MAX_CLIENTS || (perIp.get(ip) ?? 0) >= MAX_CLIENTS_PER_IP) return reject(503, 'Service Unavailable')
+    if (clients.size >= L.maxClients || (perIp.get(ip) ?? 0) >= L.maxClientsPerIp) return reject(503, 'Service Unavailable')
     if (wsConnectLimit.take(ip) > 0) return reject(429, 'Too Many Requests')
     try {
       wss.handleUpgrade(req, socket, head, (ws) => {
@@ -1037,7 +1497,7 @@ export function createHub(opts: HubOptions): Hub {
       for (const c of clients) {
         const b = c.ws.bufferedAmount
         total += b
-        if (b <= SOFT_BUFFER) c.overSoftSince = 0
+        if (b <= SOFT_BUFFER + jobAllowance(c, now)) c.overSoftSince = 0
         else if (!c.overSoftSince) c.overSoftSince = now
         else if (now - c.overSoftSince > SLOW_CLIENT_MS) {
           log.warn('ws', `terminating ${c.id} (${c.ip}): ${(b / 1048576).toFixed(1)} MB backlog for over ${SLOW_CLIENT_MS / 1000} s`)
@@ -1062,6 +1522,33 @@ export function createHub(opts: HubOptions): Hub {
         }
       }
     }, HEARTBEAT_MS)
+    // Health is evaluated on a timer too, so a degraded state is logged even when nobody polls.
+    loopMon.enable()
+    healthTimer = setInterval(() => {
+      try {
+        healthJson()
+      } catch (e) {
+        logThrottled('health', e)
+      }
+    }, HEALTH_TICK_MS)
+    healthTimer.unref?.()
+  }
+
+  function logStartup() {
+    const mb = (n: number) => `${Math.round(n / 1048576)} MB`
+    log.info(
+      'hub',
+      `caps: ${L.maxClients} sockets (${L.maxClientsPerIp} per address) · backlog ${mb(SOFT_BUFFER)} soft / ${mb(HARD_BUFFER)} hard per socket, ` +
+        `${mb(TOTAL_BUFFER_LIMIT)} total · stream ${STREAM_RATE > 0 ? `${Math.round(STREAM_RATE / 1024)} KB/s per client` : 'unlimited'} · ` +
+        `CSP ${cspMode} · HSTS ${hstsMaxAge > 0 ? `${hstsMaxAge} s on https` : 'off'}`,
+    )
+    if (trust.invalid.length) log.warn('proxy', `LUSCA_TRUSTED_PROXIES: ignoring unparseable entries: ${trust.invalid.map((s) => JSON.stringify(s)).join(', ')}`)
+    if (trustHops > 0) {
+      const what = [...trust.keywords, ...trust.explicit]
+      log.info('proxy', `X-Forwarded-For trusted from ${what.join(', ') || 'nothing (no valid range!)'} · client = untrusted hop #${trustHops} from the right · the first forwarded request is logged`)
+    } else {
+      log.info('proxy', 'X-Forwarded-For ignored (LUSCA_TRUST_PROXY=0): clients are keyed on the socket address')
+    }
   }
 
   return {
@@ -1083,6 +1570,7 @@ export function createHub(opts: HubOptions): Hub {
           loopbackOnly = !!host && /^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|::1|\[::1\])$/i.test(host)
           server.on('error', (e) => log.error('http', e))
           startTimers()
+          logStartup()
           const addr = server.address()
           resolve(typeof addr === 'object' && addr ? addr.port : port)
         }
@@ -1097,6 +1585,9 @@ export function createHub(opts: HubOptions): Hub {
       shuttingDown = true
       if (statsTimer) clearInterval(statsTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
+      if (healthTimer) clearInterval(healthTimer)
+      loopMon.disable()
+      readCache.clear()
       if (agentTimer) clearTimeout(agentTimer)
       agentTimer = null
       pendingAgents.clear()

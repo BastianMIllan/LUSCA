@@ -1,11 +1,71 @@
 // Small, dependency-free helpers shared by the crawler modules.
 import { createHash } from 'node:crypto'
 
-export const USER_AGENT = 'LuscaBot/0.1 (+https://lusca.network/bot; research crawler; respects robots.txt)'
+/** Page site owners land on from the user-agent string (env LUSCA_BOT_URL overrides). */
+export const DEFAULT_BOT_URL = 'https://lusca.onrender.com/docs/ethics'
+
+/**
+ * Header-safe text for the UA comment: printable ASCII only (fetch throws on header
+ * values outside latin-1, and control chars would split the header), without
+ * ( ) ; " \ which would break the comment structure.
+ */
+function uaText(s: string | undefined): string {
+  return (s ?? '').replace(/[^\x20-\x7e]|[()";\\]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * "LuscaBot/0.1 (+<url>; <contact or 'research crawler'>; respects robots.txt)".
+ * A url that is not http(s) falls back to DEFAULT_BOT_URL.
+ */
+export function buildUserAgent(botUrl?: string, contact?: string): string {
+  let url = uaText(botUrl)
+  if (!/^https?:\/\/\S+$/i.test(url)) url = DEFAULT_BOT_URL
+  const c = uaText(contact).slice(0, 120)
+  return `LuscaBot/0.1 (+${url}; ${c || 'research crawler'}; respects robots.txt)`
+}
+
+/**
+ * Value for the `From:` request header, which RFC 9110 §10.1.2 defines as a mailbox:
+ * the contact when it is an e-mail address ("mailto:" prefix allowed), else null
+ * (a URL contact still appears in the user-agent comment).
+ */
+export function fromHeaderFor(contact?: string): string | null {
+  const c = uaText(contact).replace(/^mailto:/i, '')
+  return /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/.test(c) && c.length <= 254 ? c : null
+}
+
+/** env LUSCA_BOT_CONTACT: takedown / abuse contact (e-mail or URL) shown in the UA; '' = none. */
+export const BOT_CONTACT = uaText(process.env.LUSCA_BOT_CONTACT)
+export const USER_AGENT = buildUserAgent(process.env.LUSCA_BOT_URL, BOT_CONTACT)
+/** `From:` header sent with every crawler request when LUSCA_BOT_CONTACT is an e-mail address. */
+export const BOT_FROM = fromHeaderFor(BOT_CONTACT)
+
+/** Identification headers for every request LuscaBot sends (robots.txt and pages). */
+export function botHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const h: Record<string, string> = { 'User-Agent': USER_AGENT }
+  if (BOT_FROM) h.From = BOT_FROM
+  return { ...h, ...extra }
+}
+
 /** Token robots.txt groups are matched against (robots-parser lowercases + strips "/version"). */
 export const ROBOTS_UA = 'LuscaBot'
-/** Agents of AI-training crawlers whose robots.txt opt-outs also bind LuscaBot (its pages train SEPIA). */
-export const AI_TRAINING_UAS = ['GPTBot', 'CCBot', 'Google-Extended']
+/**
+ * Agents of AI-training crawlers whose robots.txt opt-outs also bind LuscaBot (its
+ * pages train SEPIA). robots.txt group names are matched case-insensitively.
+ */
+export const AI_TRAINING_UAS = [
+  'GPTBot',
+  'CCBot',
+  'Google-Extended',
+  'ClaudeBot',
+  'anthropic-ai',
+  'Applebot-Extended',
+  'meta-externalagent',
+  'Bytespider',
+  'PerplexityBot',
+  'cohere-ai',
+  'Amazonbot',
+]
 /** Largest delay setTimeout honours. */
 export const MAX_TIMER_MS = 2 ** 31 - 1
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Link, Outlet, useLocation } from 'react-router-dom'
 import { Logo } from './Logo'
 import { Boot } from './Boot'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { useLive } from '@/lib/store'
 import { useWallet, shortAddr } from '@/lib/wallet'
 import { useSonar } from '@/lib/sonar'
@@ -15,6 +16,12 @@ export const NAV = [
   { to: '/agents', label: 'Agents', n: '04' },
   { to: '/sepia', label: 'Model', n: '05' },
   { to: '/docs', label: 'Docs', n: '06' },
+]
+
+/** Testnet legal pages: status bar (desktop/tablet) and the menu drawer (mobile). */
+export const LEGAL = [
+  { to: '/privacy', label: 'Privacy', n: 'L1' },
+  { to: '/terms', label: 'Terms', n: 'L2' },
 ]
 
 function ConnBadge() {
@@ -60,6 +67,14 @@ function TopBar() {
             <span className="nav-n">S</span>
             sonar {sonar.on ? 'on' : 'off'}
           </button>
+          <div className="nav-legal">
+            {LEGAL.map((l) => (
+              <NavLink key={l.to} to={l.to} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                <span className="nav-n">{l.n}</span>
+                {l.label}
+              </NavLink>
+            ))}
+          </div>
         </div>
       </nav>
 
@@ -101,14 +116,16 @@ function StatusBar() {
       <span className="sb-seg">
         <b>{stats.agentsActive}</b>/{stats.agentsTotal} agents
       </span>
-      <span className="sb-seg">8 arms</span>
+      {/* widest-first drop order keeps the legal links and the clock on screen:
+          hide-lg ≤1300 · hide-md ≤1100 · hide-tab ≤720 · hide-sm ≤600 · hide-xs ≤400 */}
+      <span className="sb-seg hide-lg">8 arms</span>
       <span className="sb-seg">
         <b>{fmtInt(stats.pages)}</b> pages
       </span>
-      <span className="sb-seg hide-sm">
+      <span className="sb-seg hide-sm hide-tab">
         <b>{fmtCompact(stats.tokens)}</b> tok
       </span>
-      <span className="sb-seg hide-sm">
+      <span className="sb-seg hide-sm hide-lg">
         <b>{fmtInt(stats.domains)}</b> hosts
       </span>
       <span className="sb-seg hide-md">
@@ -118,11 +135,21 @@ function StatusBar() {
         <b>{stats.neurons}</b> neurons · {fmtGflops(stats.gflops)}
       </span>
       <span className="sb-fill" />
-      <button className={`sb-seg sb-btn ${sonar.on ? 'on' : ''}`} onClick={sonar.toggle} aria-pressed={sonar.on} title="Sonar: hear pages being swallowed">
+      <button className={`sb-seg sb-btn hide-tab ${sonar.on ? 'on' : ''}`} onClick={sonar.toggle} aria-pressed={sonar.on} title="Sonar: hear pages being swallowed">
         sonar {sonar.on ? 'on' : 'off'}
       </button>
-      <span className="sb-seg hide-sm">{fmtCompact(stats.pagesPerMin, 0)} pg/min</span>
-      <span className="sb-seg">{fmtClock(now)} UTC</span>
+      <span className="sb-seg hide-sm hide-lg">{fmtCompact(stats.pagesPerMin, 0)} pg/min</span>
+      <nav className="sb-legal hide-sm" aria-label="Legal">
+        {LEGAL.map((l) => (
+          <NavLink key={l.to} to={l.to} className={({ isActive }) => `sb-seg sb-link ${isActive ? 'on' : ''}`}>
+            {l.label.toLowerCase()}
+          </NavLink>
+        ))}
+      </nav>
+      <span className="sb-seg">
+        {fmtClock(now)}
+        <span className="hide-xs">UTC</span>
+      </span>
     </footer>
   )
 }
@@ -136,7 +163,10 @@ export function Shell() {
     <div className="shell">
       <TopBar />
       <main className="shell-main">
-        <Outlet />
+        {/* reset on navigation so a crashed view never blocks the rest of the site */}
+        <ErrorBoundary variant="page" resetKey={loc.pathname}>
+          <Outlet />
+        </ErrorBoundary>
       </main>
       <StatusBar />
       <div className="grain" aria-hidden="true" />

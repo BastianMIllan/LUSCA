@@ -12,8 +12,17 @@
 //      LUSCA_DATASET_MAX_MB (2048; rotate dataset.jsonl into an archive past this, 0 = never)
 //      LUSCA_DATASET_KEEP (0 = keep every archive; else delete the oldest beyond N)
 //      HOST (127.0.0.1) · LUSCA_CORS_ORIGINS (comma list)
-//      LUSCA_TRUST_PROXY (0; N = number of reverse proxies in front, X-Forwarded-For is read
-//      N entries from the right) · LUSCA_TRUSTED_PROXIES (comma list; default loopback)
+//      LUSCA_TRUST_PROXY (0; N ≥ 1 = read X-Forwarded-For: skipping trusted proxy hops from the
+//      right, the N-th untrusted entry is the client — 1 = rightmost untrusted)
+//      LUSCA_TRUSTED_PROXIES (comma list of IPs / CIDRs / keywords loopback, private, cloudflare;
+//      default loopback + private ranges)
+//      LUSCA_MAX_CLIENTS (1000) · LUSCA_MAX_CLIENTS_PER_IP (16) · LUSCA_TOTAL_BUFFER_MB (128)
+//      LUSCA_HARD_BUFFER_MB (8) · LUSCA_WS_MAX_KBPS (24 KB/s broadcast stream per client, 0 = off)
+//      LUSCA_API_READS_PER_MIN (120; /api/ledger, /api/neurons, traces per address)
+//      LUSCA_CSP (on | report | off) · LUSCA_HSTS_MAX_AGE (15552000 s; 0 = off)
+//      LUSCA_HEALTH_LAG_MS (500) · LUSCA_HEALTH_CKPT_MIN (10) · LUSCA_HEALTH_DISK_PCT (10)
+//      LUSCA_REQUIRE_DISK=1 (refuse to boot unless LUSCA_DATA is on its own mount)
+//      LUSCA_SHUTDOWN_TIMEOUT_S (25; force exit after this, above the crawler's 15 s drain)
 //      LUSCA_LEDGER_RESET=1 (start a fresh INK ledger when ledger.json is unreadable)
 //      NODE_ENV=development disables static serving of dist/.
 //
@@ -27,11 +36,12 @@ import { fileURLToPath } from 'node:url'
 import { createCrawler } from './crawler/crawler.ts'
 import { createTrainer } from './trainer/trainer.ts'
 import { createCoordinator } from './neurons/coordinator.ts'
-import { createHub, ansi, log } from './http.ts'
+import { createHub, ansi, log, DEFAULT_HUB_LIMITS, type HealthReport } from './http.ts'
 import type { CrawlerApi, TrainerApi } from './contracts.ts'
 import type { LuscaCoordinator } from './neurons/coordinator.ts'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const BOOT_AT = Date.now()
 
 function intEnv(name: string, def: number, min: number, max: number): number {
   const raw = process.env[name]
@@ -57,7 +67,29 @@ function floatEnv(name: string, def: number, min: number, max: number): number {
 
 const PORT = intEnv('PORT', 8787, 0, 65535)
 const TRUST_PROXY = /^(true|yes)$/i.test(process.env.LUSCA_TRUST_PROXY?.trim() ?? '') ? 1 : intEnv('LUSCA_TRUST_PROXY', 0, 0, 16)
-const TRUSTED_PROXIES = (process.env.LUSCA_TRUSTED_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+const TRUSTED_PROXIES = (process.env.LUSCA_TRUSTED_PROXIES ?? '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+const MB = 1024 * 1024
+const MAX_CLIENTS = intEnv('LUSCA_MAX_CLIENTS', DEFAULT_HUB_LIMITS.maxClients, 1, 100_000)
+const MAX_CLIENTS_PER_IP = intEnv('LUSCA_MAX_CLIENTS_PER_IP', DEFAULT_HUB_LIMITS.maxClientsPerIp, 1, 100_000)
+const TOTAL_BUFFER_MB = floatEnv('LUSCA_TOTAL_BUFFER_MB', DEFAULT_HUB_LIMITS.totalBufferBytes / MB, 1, 65_536)
+const HARD_BUFFER_MB = floatEnv('LUSCA_HARD_BUFFER_MB', DEFAULT_HUB_LIMITS.hardBufferBytes / MB, 1, 4_096)
+const WS_MAX_KBPS = floatEnv('LUSCA_WS_MAX_KBPS', DEFAULT_HUB_LIMITS.wsMaxBytesPerSec / 1024, 0, 1_000_000)
+const API_READS_PER_MIN = intEnv('LUSCA_API_READS_PER_MIN', DEFAULT_HUB_LIMITS.readsPerMin, 1, 100_000)
+const CSP_MODE = ((): 'on' | 'report' | 'off' => {
+  const v = (process.env.LUSCA_CSP ?? '').trim().toLowerCase()
+  if (v === '' || v === 'on' || v === '1' || v === 'true') return 'on'
+  if (v === 'report' || v === 'report-only') return 'report'
+  if (v === 'off' || v === '0' || v === 'false') return 'off'
+  log.warn('env', `LUSCA_CSP=${v} is not on / report / off; using on`)
+  return 'on'
+})()
+const HSTS_MAX_AGE = intEnv('LUSCA_HSTS_MAX_AGE', 15_552_000, 0, 63_072_000)
+const HEALTH_LAG_MS = intEnv('LUSCA_HEALTH_LAG_MS', DEFAULT_HUB_LIMITS.lagP99Ms, 10, 600_000)
+const HEALTH_CKPT_MIN = floatEnv('LUSCA_HEALTH_CKPT_MIN', 10, 1, 10_080)
+const HEALTH_DISK_PCT = floatEnv('LUSCA_HEALTH_DISK_PCT', 10, 0, 100)
+const REQUIRE_DISK = /^(1|true|yes)$/i.test(process.env.LUSCA_REQUIRE_DISK?.trim() ?? '')
+// The crawler waits up to 15 s for in-flight fetches on stop: the force exit must come later.
+const SHUTDOWN_TIMEOUT_S = intEnv('LUSCA_SHUTDOWN_TIMEOUT_S', 25, 5, 3_600)
 const AGENTS = intEnv('LUSCA_AGENTS', 24, 1, 64) // the crawler caps agents at 64
 const PACE = floatEnv('LUSCA_PACE', 1, 0, 20)
 const DATASET_MAX_MB = intEnv('LUSCA_DATASET_MAX_MB', 2048, 0, 1_048_576)
@@ -165,6 +197,115 @@ function lockDataDir(dir: string): () => void {
   }
 }
 
+// ─── persistent disk ────────────────────────────────────────────────────────
+
+/**
+ * LUSCA_REQUIRE_DISK=1: the data directory must live on a different filesystem than the
+ * app (a mounted persistent disk). Otherwise a platform deploy without the disk would
+ * write the INK ledger to ephemeral storage and lose it on the next deploy.
+ */
+function checkDataDisk(): void {
+  let dataDev: number
+  let appDev: number
+  try {
+    dataDev = fs.statSync(DATA_DIR).dev
+    appDev = fs.statSync(ROOT).dev
+  } catch (e) {
+    log.error('boot', `LUSCA_REQUIRE_DISK=1 but the data / app directory cannot be inspected: ${(e as Error).message}`)
+    process.exit(1)
+  }
+  if (dataDev === appDev) {
+    log.error(
+      'boot',
+      `LUSCA_REQUIRE_DISK=1 but LUSCA_DATA (${DATA_DIR}) is on the same filesystem as the app (${ROOT}, device ${appDev}). ` +
+        'The persistent disk is not mounted there — refusing to start so the ledger is not written to ephemeral storage.',
+    )
+    process.exit(1)
+  }
+  log.info('boot', `data dir is on its own mount (device ${dataDev}; app on ${appDev})`)
+}
+
+// ─── health checks (merged into /api/health) ─────────────────────────────────
+
+/** Fed from the coordinator's log sink: the ledger has no status API, its log lines are the signal. */
+const ledgerState = { failingSince: 0, lastError: '', disabled: false }
+
+function noteCoordinatorLog(msg: string) {
+  if (/ledger save failed/i.test(msg)) {
+    if (!ledgerState.failingSince) ledgerState.failingSince = Date.now()
+    ledgerState.lastError = msg.slice(0, 200)
+  } else if (/without ledger saves/i.test(msg)) {
+    ledgerState.disabled = true
+    ledgerState.lastError = msg.slice(0, 200)
+  }
+}
+
+function mtimeMs(file: string): number {
+  try {
+    return fs.statSync(file).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+let diskCache: { at: number; v: { freePct: number; freeMB: number; totalMB: number } | null } | null = null
+function diskStats() {
+  const now = Date.now()
+  if (diskCache && now - diskCache.at < 30_000) return diskCache.v
+  let v: { freePct: number; freeMB: number; totalMB: number } | null = null
+  try {
+    const s = fs.statfsSync(DATA_DIR)
+    const total = s.blocks * s.bsize
+    const free = s.bavail * s.bsize
+    if (total > 0) v = { freePct: Math.round((free / total) * 1000) / 10, freeMB: Math.round(free / 1048576), totalMB: Math.round(total / 1048576) }
+  } catch {
+    v = null // statfs unsupported here: the check is skipped
+  }
+  diskCache = { at: now, v }
+  return v
+}
+
+function healthReport(trainer: TrainerApi): HealthReport {
+  const now = Date.now()
+  const degraded: string[] = []
+
+  // A save that landed after the failure clears it.
+  if (ledgerState.failingSince && mtimeMs(path.join(DATA_DIR, 'ledger.json')) > ledgerState.failingSince) {
+    ledgerState.failingSince = 0
+    ledgerState.lastError = ''
+  }
+  if (ledgerState.disabled) degraded.push('ledger-saves-disabled')
+  else if (ledgerState.failingSince) degraded.push('ledger-save-failing')
+
+  // The trainer checkpoints every 90 s while it makes progress; only a training model can go stale.
+  let training = false
+  try {
+    training = trainer.info().stepsPerSec > 0
+  } catch {
+    /* trainer unavailable: no verdict */
+  }
+  const ckpt = mtimeMs(path.join(DATA_DIR, 'sepia.ckpt'))
+  const limitMs = HEALTH_CKPT_MIN * 60_000
+  if (training && now - Math.max(ckpt, BOOT_AT) > limitMs) degraded.push('checkpoint-stale')
+
+  const disk = diskStats()
+  if (disk && disk.freePct < HEALTH_DISK_PCT) degraded.push('disk-low')
+
+  return {
+    degraded,
+    checks: {
+      ledger: {
+        saving: !ledgerState.disabled && !ledgerState.failingSince,
+        failingForS: ledgerState.failingSince ? Math.round((now - ledgerState.failingSince) / 1000) : 0,
+        disabled: ledgerState.disabled,
+        lastError: ledgerState.lastError || null,
+      },
+      checkpoint: { ageS: ckpt ? Math.round((now - ckpt) / 1000) : null, training, limitS: Math.round(limitMs / 1000) },
+      disk: disk ? { ...disk, minPct: HEALTH_DISK_PCT } : null,
+    },
+  }
+}
+
 // ─── boot ───────────────────────────────────────────────────────────────────
 
 function banner(port: number, serving: boolean) {
@@ -207,6 +348,7 @@ async function main() {
     log.error('boot', `cannot create data dir ${DATA_DIR}:`, (e as Error).message)
     process.exit(1)
   }
+  if (REQUIRE_DISK) checkDataDisk()
   let releaseLock: () => void
   try {
     releaseLock = lockDataDir(DATA_DIR)
@@ -215,14 +357,25 @@ async function main() {
     process.exit(1)
   }
 
+  let trainer: TrainerApi
   const hub = createHub({
     distDir: DIST_DIR,
     trustProxy: TRUST_PROXY,
     trustedProxies: TRUSTED_PROXIES,
     corsOrigins: (process.env.LUSCA_CORS_ORIGINS ?? '').split(',').filter(Boolean),
+    limits: {
+      maxClients: MAX_CLIENTS,
+      maxClientsPerIp: MAX_CLIENTS_PER_IP,
+      totalBufferBytes: Math.round(TOTAL_BUFFER_MB * MB),
+      hardBufferBytes: Math.round(HARD_BUFFER_MB * MB),
+      wsMaxBytesPerSec: Math.round(WS_MAX_KBPS * 1024),
+      readsPerMin: API_READS_PER_MIN,
+      lagP99Ms: HEALTH_LAG_MS,
+    },
+    security: { csp: CSP_MODE, hstsMaxAge: HSTS_MAX_AGE },
+    health: () => healthReport(trainer),
   })
 
-  let trainer: TrainerApi
   let crawler: CrawlerApi
   let coordinator: LuscaCoordinator
   try {
@@ -246,7 +399,10 @@ async function main() {
       crawler,
       emit: hub.emit,
       dataDir: DATA_DIR,
-      log: (level, msg) => log[level]('neurons', msg),
+      log: (level, msg) => {
+        noteCoordinatorLog(msg)
+        log[level]('neurons', msg)
+      },
     })
   } catch (e) {
     // A module that cannot even be constructed is a deployment bug, not a runtime hiccup.
@@ -291,10 +447,10 @@ async function main() {
     stopping = true
     log.info('process', `${signal} — checkpointing and shutting down…`)
     const force = setTimeout(() => {
-      log.error('process', 'shutdown took too long — forcing exit')
+      log.error('process', `shutdown took longer than ${SHUTDOWN_TIMEOUT_S} s — forcing exit`)
       coordinator.flushSync()
       process.exit(1)
-    }, 12_000)
+    }, SHUTDOWN_TIMEOUT_S * 1000)
     force.unref()
     const step = async (name: string, fn: () => Promise<void> | void) => {
       try {

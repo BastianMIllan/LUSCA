@@ -1,7 +1,7 @@
 // Single-hop HTTP GET with a hard byte cap, content-type gate and charset
 // decoding. Redirects are NOT followed here (redirect: 'manual') so the crawler
 // can apply robots.txt + per-host politeness to every hop.
-import { USER_AGENT } from './util.ts'
+import { botHeaders } from './util.ts'
 import { assertPublicHost } from './netguard.ts'
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -25,6 +25,8 @@ export interface FetchOnceResult {
   xRobotsTag: string | null
   /** TDMRep `tdm-reservation` response header ('1' = text-and-data-mining rights reserved). */
   tdmReservation: string | null
+  /** `Content-Signal` response header (e.g. "search=yes, ai-train=no"), if any. */
+  contentSignal: string | null
 }
 
 const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml'])
@@ -106,11 +108,10 @@ export async function fetchOnce(url: string, signal: AbortSignal): Promise<Fetch
     method: 'GET',
     redirect: 'manual',
     signal,
-    headers: {
-      'User-Agent': USER_AGENT,
+    headers: botHeaders({
       Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
       'Accept-Language': 'en-US,en;q=0.9',
-    },
+    }),
   })
   const ctHeader = res.headers.get('content-type')
   const contentType = (ctHeader ?? '').split(';')[0].trim().toLowerCase()
@@ -127,6 +128,7 @@ export async function fetchOnce(url: string, signal: AbortSignal): Promise<Fetch
     retryAfterMs: retryAfter(res.headers.get('retry-after')),
     xRobotsTag: res.headers.get('x-robots-tag'),
     tdmReservation: res.headers.get('tdm-reservation'),
+    contentSignal: res.headers.get('content-signal'),
   }
 
   if (REDIRECTS.has(res.status)) {

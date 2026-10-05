@@ -173,6 +173,45 @@ export class Frontier {
     return best ? this.popFrom(best.sector, best.host) : null
   }
 
+  /**
+   * Remove every queued entry matching `pred` (e.g. hosts that were just
+   * denylisted). Removed URLs stay "seen", so they are not rediscovered. O(queued).
+   * Returns the number removed.
+   */
+  dropWhere(pred: (e: QueueEntry) => boolean): number {
+    let dropped = 0
+    const touched = new Set<string>()
+    for (let s = 0; s < this.sectors.length; s++) {
+      const sec = this.sectors[s]
+      for (const [host, heap] of [...sec]) {
+        const all = heap.values()
+        if (!all.some(pred)) continue
+        const keep: QueueEntry[] = []
+        for (const e of all) {
+          if (pred(e)) {
+            this.queued.delete(hash52(e.key))
+            dropped++
+            this.total--
+            this.sectorCounts[s]--
+            const c = (this.hostCounts.get(host) ?? 1) - 1
+            if (c <= 0) this.hostCounts.delete(host)
+            else this.hostCounts.set(host, c)
+            touched.add(host)
+          } else keep.push(e)
+        }
+        if (keep.length === 0) {
+          sec.delete(host)
+          continue
+        }
+        const next = new MaxHeap<QueueEntry>((x) => x.priority)
+        for (const e of keep) next.push(e)
+        sec.set(host, next)
+      }
+    }
+    for (const h of touched) this.onHostChange(h)
+    return dropped
+  }
+
   /** The queued host that becomes ready soonest. */
   nextReady(readyAt: (host: string) => number): { host: string; at: number } | null {
     let best: { host: string; at: number } | null = null

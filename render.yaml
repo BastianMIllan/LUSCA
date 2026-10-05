@@ -1,5 +1,6 @@
 # Render Blueprint for LUSCA: one web service (API + WebSocket + built frontend in one Node process).
 # Persistent disk keeps the dataset, SEPIA checkpoint and INK ledger across deploys and restarts.
+# Create the service FROM THIS BLUEPRINT so the disk and every env var below actually apply.
 services:
   - type: web
     name: lusca
@@ -9,6 +10,9 @@ services:
     buildCommand: npm ci --include=dev && npm run build
     startCommand: node --import tsx server/index.ts
     healthCheckPath: /api/health
+    # SIGTERM → the server checkpoints and saves the ledger; it force-exits after
+    # LUSCA_SHUTDOWN_TIMEOUT_S (25 s), so give it 30 s before Render kills it.
+    maxShutdownDelaySeconds: 30
     disk:
       name: lusca-data
       mountPath: /var/data
@@ -16,11 +20,19 @@ services:
     envVars:
       - key: HOST
         value: 0.0.0.0
-      # one proxy hop (Render's edge) so per-IP limits see the real client address
+      # One proxy hop (Render's edge) so per-IP limits see the real client address.
+      # Render's internal proxies are in the private ranges trusted by default
+      # (LUSCA_TRUSTED_PROXIES unset = loopback + private). After a deploy, read the
+      # "[proxy] first forwarded request" log line: if the client resolved to a
+      # Cloudflare address, set this to 2.
       - key: LUSCA_TRUST_PROXY
         value: "1"
       - key: LUSCA_DATA
         value: /var/data/lusca
+      # Refuse to boot if LUSCA_DATA is not on the mounted disk (a service created
+      # without the disk would otherwise write the ledger to ephemeral storage).
+      - key: LUSCA_REQUIRE_DISK
+        value: "1"
       - key: LUSCA_AGENTS
         value: "24"
       - key: LUSCA_CORPUS_CHARS
@@ -36,3 +48,11 @@ services:
         value: "350"
       - key: LUSCA_DATASET_KEEP
         value: "3"
+      # Egress cap for GPU job payloads across all neurons (code default 2 MB/s).
+      - key: LUSCA_ISSUE_MB_PER_SEC
+        value: "1"
+      # Takedown / abuse contact (e-mail or URL). Shown in LuscaBot's user-agent, sent as
+      # From: when it is an e-mail, and published on /privacy and /terms. Render asks for
+      # it when the Blueprint is created; leave it empty to keep the README pointer.
+      - key: LUSCA_BOT_CONTACT
+        sync: false

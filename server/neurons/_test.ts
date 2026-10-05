@@ -8,6 +8,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { WebSocket } from 'ws'
 import { bestMatchesCPU, VEC_DIM } from '../../shared/vectorize.ts'
 import { b64ToF32, f32ToB64 } from '../../shared/b64.ts'
@@ -15,16 +16,20 @@ import type { AgentInfo, Hello, InkEvent, NeuronInfo, ServerMsg, SimJob } from '
 import type { NeuronConn } from '../contracts.ts'
 import { zoneFor } from '../../shared/protocol.ts'
 import {
+  accountNetKey,
   bonusZoneFor,
   createCoordinator,
   encodeF32,
   inkFor,
   measuredGflops,
   pickCheckRows,
+  resolveLimits,
+  sanitizeWallet,
   validateResultShape,
   verifySimResult,
   type VerifiableJob,
 } from './coordinator.ts'
+import { createIssuanceLog, hashId, loadHashSalt } from './issuance.ts'
 import { createStubCrawler, createStubTrainer } from './_stubs.ts'
 
 let passed = 0
@@ -131,6 +136,40 @@ function unit() {
   ok(bonusZoneFor(200_000, 5, 1) === 'MESO', 'bonus zone: too few large jobs -> capped at MESO')
   ok(bonusZoneFor(2_000, 1_000, 3) === zoneFor(2_000), 'bonus zone: never above the claim')
   ok(Math.abs(measuredGflops(2e9, 1000) - 2) < 1e-9, 'measured GFLOPS = flops / (rtt ms x 1e6)')
+
+  // wallets: Solana base58 (32–44) or EVM 0x + 40 hex only
+  ok(sanitizeWallet('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx') === 'So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx', 'wallet: Solana base58 accepted')
+  ok(sanitizeWallet('  7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU ') === '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU', 'wallet: trimmed 44-char Solana accepted')
+  ok(sanitizeWallet('0x52908400098527886E0F7030069857D2E4169EE7') === '0x52908400098527886e0f7030069857d2e4169ee7', 'wallet: EVM accepted and lowercased (one account per address)')
+  ok(sanitizeWallet('0x52908400098527886E0F7030069857D2E4169EE') === null, 'wallet: EVM with 39 hex digits rejected')
+  ok(sanitizeWallet('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxx0') === null, 'wallet: base58 excludes 0 / O / I / l')
+  ok(sanitizeWallet('short1234') === null && sanitizeWallet('x'.repeat(45)) === null, 'wallet: too short / too long rejected')
+  ok(sanitizeWallet('claim-airdrop-at-evil.example') === null && sanitizeWallet('wallet:So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx') === null, 'wallet: free text / prefixed keys rejected')
+  ok(sanitizeWallet(42) === null && sanitizeWallet(null) === null, 'wallet: non-strings rejected')
+
+  // new-account rate key: IPv4 address, IPv6 /56
+  ok(accountNetKey('203.0.113.7') === 'ip4:203.0.113.7' && accountNetKey('::ffff:203.0.113.7') === 'ip4:203.0.113.7', 'net key: IPv4 (plain / mapped)')
+  const k56 = accountNetKey('2001:db8:1:200::/64')
+  ok(k56 === 'ip6:2001:db8:1:200::/56', `net key: IPv6 /64 → /56 (${k56})`)
+  ok(accountNetKey('2001:db8:1:2ff::/64') === k56 && accountNetKey('[2001:db8:1:2a0:dead:beef:1:2]') === k56, 'net key: every /64 of one /56 shares the key')
+  ok(accountNetKey('2001:db8:1:300::/64') !== k56 && accountNetKey('2001:db8:2:200::/64') !== k56, 'net key: other /56s differ')
+  ok(accountNetKey('unknown') === 'ip:unknown' && accountNetKey('') === 'ip:unknown', 'net key: non-IP input passes through')
+
+  // limits from env
+  const d = resolveLimits({})
+  ok(d.issueBytesPerSec === 2 * 1024 * 1024 && d.jobFillWaitMs === 30_000 && d.neuronsTop === 50, 'limits: defaults 2 MB/s, 30 s fill wait, top 50 neurons')
+  ok(d.maxAccounts === 50_000 && d.accountIdleMs === 7 * 86_400_000 && d.newAccountsPerHour === 30, 'limits: defaults 50k accounts, 7 d idle, 30 new accounts/h')
+  ok(d.maxPendingBytes === 64 * 1024 * 1024 && d.issuanceLogBytes === 50 * 1024 * 1024 && d.issuanceLogKeep === 10, 'limits: defaults 64 MB pending, 50 MB log, keep 10')
+  const warns: string[] = []
+  const e = resolveLimits({ LUSCA_ISSUE_MB_PER_SEC: '0.5', LUSCA_NEURONS_TOP: 'lots', LUSCA_JOB_FILL_WAIT_S: '-4', LUSCA_ISSUANCE_LOG_MB: '0' }, { maxAccounts: 7 }, (m) => warns.push(m))
+  ok(e.issueBytesPerSec === 512 * 1024 && e.jobFillWaitMs === 0 && e.issuanceLogBytes === 0, 'limits: env parsed and clamped')
+  ok(e.neuronsTop === 50 && warns.length === 1 && /LUSCA_NEURONS_TOP/.test(warns[0]), 'limits: invalid number → default + warning')
+  ok(e.maxAccounts === 7, 'limits: programmatic overrides win')
+
+  // salted identifier hashes
+  const salt = Buffer.from('test-salt')
+  ok(/^[0-9a-f]{16}$/.test(hashId(salt, 'ip', '203.0.113.7')) && hashId(salt, 'ip', '203.0.113.7') === hashId(salt, 'ip', '203.0.113.7'), 'hashId: 16 hex chars, deterministic')
+  ok(hashId(salt, 'ip', 'x') !== hashId(salt, 'acct', 'x') && hashId(salt, 'ip', 'x') !== hashId(Buffer.from('other'), 'ip', 'x'), 'hashId: depends on scope and salt')
 }
 
 function sameVec(a: Float32Array, ai: number, b: Float32Array, bi: number, dim: number): boolean {
@@ -153,7 +192,7 @@ interface FakeConn extends NeuronConn {
   nextOf(ts: ServerMsg['t'][], timeoutMs?: number): Promise<ServerMsg>
 }
 
-function fakeConn(id: string): FakeConn {
+function fakeConn(id: string, ip?: string): FakeConn {
   const inbox: ServerMsg[] = []
   const waiters: { ts: string[]; resolve: (m: ServerMsg) => void }[] = []
   const nextOf = (ts: string[], timeoutMs = 5000): Promise<ServerMsg> => {
@@ -171,6 +210,7 @@ function fakeConn(id: string): FakeConn {
   }
   return {
     id,
+    ip,
     inbox,
     send(msg) {
       const w = waiters.findIndex((x) => x.ts.includes(msg.t))
@@ -205,6 +245,16 @@ async function coordinatorFlow() {
   ok(coord.stats().neurons === 1 && coord.stats().gflops === 50, 'stats: 1 neuron, 50 GFLOPS')
   ok(coord.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx') === null, 'no ledger account is created at register (only on the first verified job)')
 
+  // strict wallets: anything that is not a Solana / EVM address registers as "no wallet"
+  const cw = fakeConn('wallet-check')
+  coord.handle(cw, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: 'claim-airdrop-at-evil.example', adapter: {} })
+  ok((await cw.next('neuron.ok')).neuron.wallet === null, 'register: free-text wallet is dropped (treated as no wallet)')
+  coord.handle(cw, { t: 'neuron.leave' })
+  const ce = fakeConn('wallet-check-evm')
+  coord.handle(ce, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: '0x52908400098527886E0F7030069857D2E4169EE7', adapter: {} })
+  ok((await ce.next('neuron.ok')).neuron.wallet === '0x52908400098527886e0f7030069857d2e4169ee7', 'register: EVM wallet accepted, lowercased')
+  coord.handle(ce, { t: 'neuron.leave' })
+
   // empty corpus → warm-up error, then the job arrives on its own once pages exist
   coord.handle(conn, { t: 'job.request' })
   ok((await conn.next('error')).msg === 'corpus warming up', 'empty corpus → "corpus warming up"')
@@ -213,6 +263,7 @@ async function coordinatorFlow() {
   ok(small.rows >= 1 && small.cols >= 1 && small.rows <= 4 && small.cols <= 4, `small corpus (5) -> job of whatever exists (rows ${small.rows}, cols ${small.cols})`)
   ok(rowsNotInCols(decodeJob(small)), 'row pages are excluded from the column block')
   ok(small.rowIds.every((id, i) => id === `r${i}`) && small.colIds.every((id, i) => id === `c${i}`), 'wire carries positional placeholders, not page ids')
+  ok(coord.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx') === null, 'no ledger account while the first job is still unverified')
   coord.handle(conn, { t: 'job.result', result: { id: small.id, ...solve(decodeJob(small)), ms: 1 } })
   ok(inks().at(-1)?.verified === true, 'small job verified')
   ok((coord.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx')?.ink ?? 0) > 0, 'ledger account created on the first verified job')
@@ -343,6 +394,28 @@ async function coordinatorFlow() {
   ok(ledger.accounts['device:dev-abcdef']?.ink > 0, 'ledger keyed by adapter.deviceId when no wallet')
   ok(Array.isArray(ledger.leaderboard) && ledger.leaderboard[0].rank === 1, 'ledger includes leaderboard')
 
+  // raw device ids are never published (leaderboard / balance / broadcasts)
+  const pub = JSON.stringify(coord.ledger())
+  const devRow = coord.ledger().leaderboard.find((r) => r.key.startsWith('device:'))
+  ok(!!devRow && /^device:[0-9a-f]{16}$/.test(devRow.key) && !pub.includes('dev-abcdef') && !pub.includes('dev-strikes'), `leaderboard keys hash device ids (${devRow?.key})`)
+  ok(!JSON.stringify(ledger.leaderboard).includes('dev-abcdef'), 'persisted leaderboard carries hashed device keys too')
+  const bal = coord.balance('device:dev-abcdef')
+  ok(!!bal && bal.key === devRow!.key && bal.ink > 0, 'balance() by raw device key answers with the hashed public key')
+  ok(!JSON.stringify(broadcasts).includes('dev-abcdef') && !JSON.stringify(broadcasts).includes('dev-strikes'), 'no broadcast carries a raw device id')
+
+  // append-only issuance log: one line per verified job, identifiers hashed
+  const logRaw = fs.readFileSync(path.join(dataDir, 'issuance.log'), 'utf8')
+  const lines = logRaw.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+  const issued = lines.filter((l) => l.ev === 'issue')
+  ok(issued.length === st.jobsVerified, `issuance.log has one line per verified job (${issued.length})`)
+  ok(
+    issued.every((l) => typeof l.ts === 'number' && typeof l.jobId === 'string' && /^[0-9a-f]{16}$/.test(String(l.acct)) && /^[0-9a-f]{16}$/.test(String(l.ip)) && typeof l.zone === 'string' && typeof l.flops === 'number' && typeof l.ink === 'number' && l.credited === true),
+    'issuance lines: ts, jobId, hashed acct + ip, zone, flops, ink',
+  )
+  ok(Math.abs(issued.reduce((s, l) => s + (l.ink as number), 0) - st.inkIssued) < 0.05, 'issuance log INK sums to the issued total')
+  ok(!logRaw.includes('So1anaWa11et') && !logRaw.includes('dev-abcdef') && !logRaw.includes('unknown'), 'issuance log holds no raw wallet / device id / ip')
+  ok(fs.existsSync(path.join(dataDir, 'hash.salt')), 'hash salt persisted in the data dir')
+
   // restart: totals survive
   const coord2 = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined })
   ok(coord2.stats().inkIssued === st.inkIssued && coord2.stats().jobsVerified === st.jobsVerified, 'INK totals survive restart')
@@ -372,7 +445,8 @@ async function coordinatorFlow() {
 async function coverageFlow() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-cover-'))
   const crawler = createStubCrawler({ initialPages: 40, seed: 11 })
-  const coord = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined })
+  // no fill wait here: this flow checks pure coverage (fillFlow covers the batching rule)
+  const coord = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined, limits: { jobFillWaitMs: 0 } })
   const a = fakeConn('cover-a')
   const b = fakeConn('cover-b')
   coord.handle(a, { t: 'neuron.register', label: 'A', zone: 'EPI', gflops: 10, kind: 'browser', wallet: null, adapter: { deviceId: 'cover-dev-a' } })
@@ -402,7 +476,7 @@ async function coverageFlow() {
     coord.handle(a, { t: 'job.request' })
     const m = await a.nextOf(['job', 'error'], 4000)
     if (m.t === 'error') {
-      ok(/warming up/.test(m.msg), `all ${crawler.vectorCount()} pages covered after ${jobs} jobs -> "${m.msg.slice(0, 60)}..."`)
+      ok(/warming up.*already verified/.test(m.msg), `all ${crawler.vectorCount()} pages covered after ${jobs} jobs -> "${m.msg.slice(0, 60)}..."`)
       break
     }
     if (m.t !== 'job') break
@@ -418,6 +492,192 @@ async function coverageFlow() {
   ok(fresh.rows >= 1, `new pages -> the queued request is served (${fresh.rows}x${fresh.cols})`)
   await coord.stop()
   fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
+// --- 2c. no tiny repeat jobs: wait for JOB_ROWS/2 uncovered rows or the fill wait ---
+
+async function fillFlow() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-fill-'))
+  const crawler = createStubCrawler({ initialPages: 40, seed: 5 })
+  const coord = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined, limits: { jobFillWaitMs: 1500 } })
+  const a = fakeConn('fill-a')
+  coord.handle(a, { t: 'neuron.register', label: 'F', zone: 'EPI', gflops: 10, kind: 'browser', wallet: null, adapter: { deviceId: 'fill-dev-a' } })
+  await a.next('neuron.ok')
+  const run = async () => {
+    coord.handle(a, { t: 'job.request' })
+    const j = (await a.next('job', 4000)).job
+    coord.handle(a, { t: 'job.result', result: { id: j.id, ...solve(decodeJob(j)), ms: 1 } })
+    return j
+  }
+  const j1 = await run()
+  ok(j1.rows === 16, `first job is served at once (${j1.rows} rows)`)
+  const j2 = await run()
+  ok(j2.rows === 16, `next job while ≥ JOB_ROWS/2 uncovered rows share a position is served at once (${j2.rows} rows)`)
+  // 7 rows left (< 16/2): the request is held, then served once the fill wait has passed
+  const tLast = Date.now()
+  coord.handle(a, { t: 'job.request' })
+  const held = await a.nextOf(['job', 'error'], 1000)
+  ok(held.t === 'error' && /warming up/.test(held.msg) && /fuller job/.test(held.msg), `< JOB_ROWS/2 uncovered rows → request held as queued ("${held.t === 'error' ? held.msg.slice(0, 48) : held.t}…")`)
+  const j3 = (await a.next('job', 4000)).job
+  const waited = Date.now() - tLast
+  ok(j3.rows < 8 && waited >= 1300, `…and served anyway after the fill wait (${j3.rows} rows after ${waited} ms)`)
+  coord.handle(a, { t: 'job.result', result: { id: j3.id, ...solve(decodeJob(j3)), ms: 1 } })
+  crawler.addPages(10)
+  const t4 = Date.now()
+  const j4 = await run()
+  ok(j4.rows >= 8 && Date.now() - t4 < 1000, `enough new pages → served without waiting (${j4.rows} rows in ${Date.now() - t4} ms)`)
+  await coord.stop()
+  fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
+// --- 2d. global egress budget for job payloads ---
+
+async function budgetFlow() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-budget-'))
+  const crawler = createStubCrawler({ initialPages: 700, seed: 3 })
+  const rate = 512 * 1024 // 0.5 MB/s → bucket of 1 MB
+  const coord = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined, limits: { issueBytesPerSec: rate, jobFillWaitMs: 0 } })
+  const a = fakeConn('budget-a')
+  coord.handle(a, { t: 'neuron.register', label: 'B', zone: 'EPI', gflops: 10, kind: 'browser', wallet: null, adapter: { deviceId: 'budget-dev-a' } })
+  await a.next('neuron.ok')
+  const t0 = Date.now()
+  let bytes = 0
+  let last = 0
+  for (let i = 0; i < 4; i++) {
+    coord.handle(a, { t: 'job.request' })
+    const j = (await a.next('job', 8000)).job
+    last = j.a.length + j.b.length
+    bytes += last
+    coord.handle(a, { t: 'job.result', result: { id: j.id, ...solve(decodeJob(j)), ms: 1 } })
+  }
+  const elapsed = Date.now() - t0
+  const floor = ((bytes - last - 2 * rate) / rate) * 1000
+  ok(floor > 1000 && elapsed >= floor * 0.95, `LUSCA_ISSUE_MB_PER_SEC holds: ${(bytes / 1048576).toFixed(2)} MB of jobs took ${elapsed} ms at 0.5 MB/s (≥ ${Math.round(floor)} ms)`)
+  await coord.stop()
+  fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
+// --- 2e. 'neurons' broadcast: top N only ---
+
+async function broadcastFlow() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-top-'))
+  const crawler = createStubCrawler({ initialPages: 200, seed: 9 })
+  const broadcasts: ServerMsg[] = []
+  const coord = createCoordinator({ crawler, emit: (m) => broadcasts.push(m), dataDir, log: () => undefined, limits: { neuronsTop: 3, jobFillWaitMs: 0 } })
+  const conns = Array.from({ length: 5 }, (_, i) => fakeConn(`top-${i}`, `198.51.100.${i + 1}`))
+  for (const [i, c] of conns.entries()) {
+    coord.handle(c, { t: 'neuron.register', label: `N${i}`, zone: 'EPI', gflops: 10, kind: 'browser', wallet: null, adapter: { deviceId: `top-device-${i}` } })
+    await c.next('neuron.ok')
+  }
+  const earner = conns[4]
+  coord.handle(earner, { t: 'job.request' })
+  const j = (await earner.next('job')).job
+  coord.handle(earner, { t: 'job.result', result: { id: j.id, ...solve(decodeJob(j)), ms: 1 } })
+  const list = coord.neurons()
+  ok(coord.stats().neurons === 5 && list.length === 3 && list[0].id === 'top-4', `public neuron list = top 3 of 5 by INK (first ${list[0]?.id})`)
+  await new Promise((r) => setTimeout(r, 700))
+  const lastB = [...broadcasts].reverse().find((m): m is Extract<ServerMsg, { t: 'neurons' }> => m.t === 'neurons')
+  ok(!!lastB && lastB.neurons.length === 3 && lastB.neurons[0].id === 'top-4', `'neurons' broadcast carries only the top 3 (${lastB?.neurons.length})`)
+  ok(!JSON.stringify(broadcasts).includes('top-device-'), 'broadcasts never carry device ids')
+  await coord.stop()
+  fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
+// --- 2f. ledger accounts: threshold, per-/56 creation limit, idle eviction near the cap ---
+
+async function accountsFlow() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-accounts-'))
+  const day = 86_400_000
+  const now = Date.now()
+  const accounts: Record<string, unknown> = {}
+  const seed = (key: string, ink: number, lastSeen: number) => {
+    accounts[key] = { key, kind: 'device', wallet: null, label: key, ink, flops: 1, jobs: 1, verified: 1, failed: 0, firstSeen: lastSeen, lastSeen }
+  }
+  for (let i = 0; i < 10; i++) seed(`device:idle-low-${i}`, 0.5, now - (8 + i) * day) // evictable; idle-low-9 is the oldest
+  for (let i = 0; i < 5; i++) seed(`device:idle-rich-${i}`, 5, now - 30 * day) // ≥ 1 INK: never evicted
+  for (let i = 0; i < 5; i++) seed(`device:recent-low-${i}`, 0.2, now - day) // active within 7 days: kept
+  // an older ledger with a checksum-cased EVM account folds into the lowercase key
+  accounts['wallet:0x52908400098527886E0F7030069857D2E4169EE7'] = { key: 'wallet:0x52908400098527886E0F7030069857D2E4169EE7', kind: 'wallet', wallet: '0x52908400098527886E0F7030069857D2E4169EE7', label: 'evm', ink: 3, flops: 1, jobs: 1, verified: 1, failed: 0, firstSeen: now, lastSeen: now }
+  const totals = { jobsDone: 0, jobsVerified: 0, jobsFailed: 0, inkIssued: 0, flopsVerified: 0, dupsFound: 0 }
+  fs.writeFileSync(path.join(dataDir, 'ledger.json'), JSON.stringify({ version: 1, updatedAt: now, totals, leaderboard: [], accounts }))
+
+  const crawler = createStubCrawler({ initialPages: 300, seed: 13 })
+  const coord = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined, limits: { maxAccounts: 21, newAccountsPerHour: 2, jobFillWaitMs: 0 } })
+  ok(coord.balance('0x52908400098527886E0F7030069857D2E4169EE7')?.key === 'wallet:0x52908400098527886e0f7030069857d2e4169ee7', 'EVM ledger accounts are normalized to lowercase (lookup by either casing)')
+  const reg = async (id: string, ip: string) => {
+    const c = fakeConn(id, ip)
+    coord.handle(c, { t: 'neuron.register', label: id, zone: 'EPI', gflops: 10, kind: 'browser', wallet: null, adapter: { deviceId: id } })
+    await c.next('neuron.ok')
+    return c
+  }
+  /** One job → null when verified, else the coordinator's refusal. */
+  const work = async (c: FakeConn): Promise<string | null> => {
+    coord.handle(c, { t: 'job.request' })
+    const m = await c.nextOf(['job', 'error'], 3000)
+    if (m.t !== 'job') return m.t === 'error' ? m.msg : m.t
+    coord.handle(c, { t: 'job.result', result: { id: m.job.id, ...solve(decodeJob(m.job)), ms: 1 } })
+    return null
+  }
+
+  // The ledger is full (21/21): idle accounts holding < 1 INK are evicted down to 85% (17), so a newcomer still gets an account.
+  const n1 = await reg('newcomer-1', '2001:db8:1:200::/64')
+  ok((await work(n1)) === null && coord.balance('device:newcomer-1') !== null, 'full ledger: a newcomer still earns an account (idle < 1 INK accounts evicted)')
+  const left = (p: string, n: number) => Array.from({ length: n }, (_, i) => coord.balance(`device:${p}-${i}`)).filter(Boolean).length
+  ok(left('idle-low', 10) === 6 && left('idle-rich', 5) === 5 && left('recent-low', 5) === 5, `only idle accounts below 1 INK are evicted, down to 85% of the cap (idle-low ${left('idle-low', 10)}/10, idle-rich ${left('idle-rich', 5)}/5, recent ${left('recent-low', 5)}/5)`)
+  ok(coord.balance('device:idle-low-9') === null && coord.balance('device:idle-low-0') !== null, 'the longest-idle accounts go first')
+
+  // New accounts per IPv6 /56 (2 per hour here), whichever /64 they come from.
+  const n2 = await reg('newcomer-2', '2001:db8:1:2ff::/64')
+  ok((await work(n2)) === null && coord.balance('device:newcomer-2') !== null, 'second new account from the same /56 (other /64) is accepted')
+  const n3 = await reg('newcomer-3', '2001:db8:1:2a0::/64')
+  const refused = await work(n3)
+  ok(refused !== null && /not accepting new accounts/.test(refused) && coord.balance('device:newcomer-3') === null, 'third new account from the same IPv6 /56 within the hour is refused')
+  const n4 = await reg('newcomer-4', '2001:db8:1:300::/64')
+  ok((await work(n4)) === null && coord.balance('device:newcomer-4') !== null, 'another /56 has its own new-account budget')
+  await coord.stop()
+
+  const lines = fs.readFileSync(path.join(dataDir, 'issuance.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+  const evicted = lines.filter((l) => l.ev === 'evict')
+  ok(evicted.length === 4 && evicted.every((l) => /^[0-9a-f]{16}$/.test(String(l.acct)) && (l.ink as number) < 1), `evictions are recorded in the issuance log (${evicted.length})`)
+  ok(lines.filter((l) => l.ev === 'issue').length === 3, 'refused work is never issued, so never logged')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
+// --- 2g. issuance log rotation, archives, sync flush, salt ---
+
+async function issuanceLogFlow() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-issuance-'))
+  const lg = createIssuanceLog(dir, 2048, 2, () => undefined)
+  for (let i = 0; i < 40; i++) {
+    lg.write({ ts: i, ev: 'issue', jobId: `j${i}`, acct: 'a'.repeat(16), pad: 'x'.repeat(200) })
+    await lg.flush()
+  }
+  await lg.close()
+  const names = fs.readdirSync(dir)
+  const live = path.join(dir, 'issuance.log')
+  ok(names.includes('issuance.log') && fs.statSync(live).size <= 2048, `issuance log: live file stays under the rotation size (${fs.statSync(live).size} B)`)
+  const archives = names.filter((n) => /^issuance-.+\.log\.gz$/.test(n))
+  ok(archives.length === 2 && !names.some((n) => /^issuance-.+\.log$/.test(n) || n.endsWith('.tmp')), `issuance log: rotated archives are gzipped, newest 2 kept (${archives.length})`)
+  const tsOf = (raw: string) => raw.trim().split('\n').map((l) => (JSON.parse(l) as { ts: number }).ts)
+  const arch = archives.map((n) => tsOf(zlib.gunzipSync(fs.readFileSync(path.join(dir, n))).toString('utf8'))).sort((x, y) => x[0] - y[0])
+  const all = [...arch.flat(), ...tsOf(fs.readFileSync(live, 'utf8'))]
+  ok(all.at(-1) === 39 && all.every((t, i) => i === 0 || t === all[i - 1] + 1), `issuance log: archives + live file form one ordered, gap-free tail (${all[0]}…${all.at(-1)})`)
+
+  const lg2 = createIssuanceLog(dir, 2048, 2, () => undefined)
+  lg2.write({ ts: 40 })
+  lg2.flushSync()
+  ok(tsOf(fs.readFileSync(live, 'utf8')).at(-1) === 40, 'issuance log: flushSync appends synchronously (exit path)')
+  await lg2.close()
+  const off = createIssuanceLog(path.join(dir, 'off'), 0, 2, () => undefined)
+  off.write({ ts: 1 })
+  await off.close()
+  ok(!fs.existsSync(path.join(dir, 'off')), 'issuance log: LUSCA_ISSUANCE_LOG_MB=0 disables it')
+
+  const s1 = loadHashSalt(dir, undefined, () => undefined)
+  const s2 = loadHashSalt(dir, undefined, () => undefined)
+  ok(s1.equals(s2) && s1.length >= 32 && fs.existsSync(path.join(dir, 'hash.salt')), 'hash salt is created once and reused across restarts')
+  ok(loadHashSalt(dir, 'from-env', () => undefined).toString('utf8') === 'from-env', 'LUSCA_HASH_SALT overrides the salt file')
+  fs.rmSync(dir, { recursive: true, force: true })
 }
 
 // ─── 3. end-to-end over HTTP + WebSocket with stub modules ───────────────────
@@ -571,6 +831,11 @@ try {
   unit()
   await coordinatorFlow()
   await coverageFlow()
+  await fillFlow()
+  await budgetFlow()
+  await broadcastFlow()
+  await accountsFlow()
+  await issuanceLogFlow()
   if (process.argv.includes('e2e')) {
     await e2e()
     await staticServing()

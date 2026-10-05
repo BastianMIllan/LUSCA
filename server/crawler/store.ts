@@ -32,6 +32,19 @@ export interface DatasetLine {
   simhash?: string
   hash?: string // sha1 of the cleaned text (exact-duplicate check)
   vec?: string // base64 Float32Array(VEC_DIM) from shared/vectorize.ts
+  /** provenance: what the opt-out checks saw when the page was fetched (absent on older lines) */
+  prov?: DatasetProvenance
+}
+
+export interface DatasetProvenance {
+  /** HTTP status robots.txt was answered with for the page's origin (4xx = none, allow all) */
+  robotsStatus: number | null
+  /** robots.txt allowed LuscaBot to fetch the URL (always true for a stored page) */
+  robotsAllowed: boolean
+  /** a TDM reservation (TDMRep, noai, AI-crawler disallow) applied (always false for a stored page) */
+  tdm: boolean
+  /** Content-Signal ai-train value given for the page ('yes'), null when the site gave none */
+  aiTrain: 'yes' | null
 }
 
 /** Page/token totals of the pages that live in rotated-out archives. */

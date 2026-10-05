@@ -1,5 +1,7 @@
 // URL hygiene for the frontier: normalization (identity), hard skips, soft
-// penalties for low-value paths, and the new-domain blocklist.
+// penalties for low-value paths, the new-domain blocklist and the operator
+// denylist (denylist.ts).
+import { isDenylisted } from './denylist.ts'
 
 export interface NormUrl {
   /** What we actually GET: absolute, no fragment, tracking params removed, original slash kept. */
@@ -37,8 +39,36 @@ const BLOCKED_HOSTS = [
   'stackoverflow.com', 'stackexchange.com', 'npmjs.com', 'pypi.org', 'crates.io', 'hub.docker.com',
 ]
 
-export function isBlockedHost(host: string, path = '/'): boolean {
+/**
+ * Forum boards whose threads are accusations against named people (scam reports,
+ * trust disputes): never queued, and topic pages found anyway are not stored
+ * (their breadcrumb names the board). `boards` match ?board=<id> on board index
+ * URLs; `crumbs` match the "Forum > … > <board> >" breadcrumb in the page text.
+ */
+const ACCUSATION_BOARDS: { host: string; boards: string[]; crumb: RegExp }[] = [
+  {
+    host: 'bitcointalk.org',
+    boards: ['83'], // Scam Accusations
+    crumb: /^Bitcoin Forum > (?:[^\n]* > )?(Scam Accusations|Reputation)(?: >|[ \t]*$)/m,
+  },
+]
+
+function accusationBoardRule(host: string) {
   const h = host.toLowerCase()
+  return ACCUSATION_BOARDS.find((b) => h === b.host || h.endsWith('.' + b.host))
+}
+
+/** The accusation board a fetched page belongs to (by its breadcrumb), or null. */
+export function accusationBoard(host: string, text: string): string | null {
+  const rule = accusationBoardRule(host)
+  if (!rule) return null
+  const m = rule.crumb.exec(text.slice(0, 6000))
+  return m ? m[1] : null
+}
+
+export function isBlockedHost(host: string, path = '/', search = ''): boolean {
+  const h = host.toLowerCase()
+  if (isDenylisted(h, path, search)) return true
   if (/(^|\.)google\.[a-z.]+$/.test(h) || h.startsWith('google.')) return true
   if (h.includes('telegram')) return true
   if (h.startsWith('accounts.') || h.startsWith('login.') || h.startsWith('auth.') || h.startsWith('signin.')) return true
@@ -115,7 +145,15 @@ export function skipReason(n: NormUrl): string | null {
   if (/(^|[?&])(action|veaction)=(edit|history|raw|info|submit|purge|render|watch|unwatch|delete|protect)/.test(q)) return 'wiki action'
   if (/(^|[?&])(oldid|diff|curid|printable|replytocom|share|redlink|returnto|mobileaction)=/.test(q)) return 'non-canonical view'
   if (p.startsWith('/w/index.php') || p.startsWith('/w/api.php') || p.startsWith('/w/load.php')) return 'wiki internals'
-  if (isBlockedHost(n.host, n.path)) return 'blocked host'
+  // Forum member profiles (SMF "?action=profile;u=123") are personal pages, not content.
+  if (/(^|[?&;])action=profile([;&]|$)/.test(q)) return 'user profile'
+  const acc = accusationBoardRule(n.host)
+  if (acc) {
+    const b = /(?:^|[?&;])board=(\d+)(?:[.;&]|$)/.exec(q)
+    if (b && acc.boards.includes(b[1])) return 'accusation board'
+  }
+  if (isDenylisted(n.host, n.path, n.search)) return 'denylisted'
+  if (isBlockedHost(n.host, n.path, n.search)) return 'blocked host'
   return null
 }
 

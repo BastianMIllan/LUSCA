@@ -10,8 +10,14 @@
 //   • only public addresses (netguard.ts), rel=nofollow/ugc/sponsored links are not followed
 //   • 3 consecutive errors → host backoff 5 min
 // Accepted pages are appended to <dataDir>/dataset.jsonl and handed to the trainer,
-// unless the page reserves text-and-data-mining rights (TDMRep header/meta, robots
-// "noai", or a robots.txt group for GPTBot / CCBot / Google-Extended disallowing it).
+// unless the page opts out of AI training: TDMRep header/meta, robots "noai", a
+// robots.txt group for an AI-training crawler (GPTBot, CCBot, ClaudeBot, … see
+// util.ts AI_TRAINING_UAS) disallowing it, or Content-Signal ai-train=no (robots.txt
+// directive or response header). Links into such pages are not queued at all.
+//   • <dataDir>/denylist.json (denylist.ts): hosts / URL prefixes never fetched,
+//     re-read every 60 s; matching queued URLs are dropped on change
+//   • accusation boards (bitcointalk Scam Accusations / Reputation) and forum user
+//     profiles are never stored
 import { encode, setMergeCacheSize } from 'gpt-tokenizer'
 import { SPAWN_TTL_MS, type CrawlerApi, type CrawlerOptions, type Emit, type SpawnErrorCode } from '../contracts.ts'
 import type { AgentInfo, AgentState, DomainInfo, FrontierPick, PageRecord, SectorInfo, ServerMsg, Stats, Trace } from '../../shared/protocol.ts'
@@ -23,10 +29,11 @@ import { describeFetchError, fetchOnce, PAGE_TIMEOUT_MS, type FetchOnceResult } 
 import { Frontier, type QueueEntry } from './frontier.ts'
 import { HostTable } from './hosts.ts'
 import { phraseHits, taste, type TasteResult } from './lexicon.ts'
-import { RobotsCache, ROBOTS_UNAVAILABLE_PAUSE_MS } from './robots.ts'
+import { parseContentSignal, RobotsCache, ROBOTS_TTL_MS, ROBOTS_UNAVAILABLE_PAUSE_MS } from './robots.ts'
 import { SimIndex, simFromHex, simhash64, simShort, simToHex, type Sim64 } from './simhash.ts'
 import { DatasetWriter, emptyArchived, ensureDir, loadDataset, loadState, saveState, type ArchivedTotals, type DatasetLine } from './store.ts'
-import { isBlockedHost, normalizeUrl, pathPenalty, pathWords, skipReason, type NormUrl } from './url.ts'
+import { accusationBoard, isBlockedHost, normalizeUrl, pathPenalty, pathWords, skipReason, type NormUrl } from './url.ts'
+import { denylistPath, denylistReloadMs, DenylistFile, isDenylisted, isDenylistedUrl } from './denylist.ts'
 import { clamp, errMsg, fmtInt, fmtKB, fmtSec, own, pageIdFor, Ring, sha1hex, shortUrl, sleep, truncate } from './util.ts'
 
 // gpt-tokenizer memoizes BPE merges in a 100k-entry LRU keyed by substrings of
@@ -74,6 +81,7 @@ const MAX_INLINE_WAIT_MS = 10_000
 const RATE_WINDOW_MS = 60_000
 const MIN_DISTINCT_TERMS = 3
 const RETIRE_CHECK_MS = 60_000
+const MAX_HEADER_OPTOUT_HOSTS = 5000
 
 /** Minimum dwell per state at pace 1 (ms) so humans can follow each sucker. */
 const DWELL: Partial<Record<AgentState, number>> = {
@@ -152,6 +160,10 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   // ── state ───────────────────────────────────────────────────────────────
   const hosts = new HostTable()
   const robots = new RobotsCache()
+  const denylist = new DenylistFile(denylistPath(dataDir))
+  // Hosts that answered a page with "Content-Signal: ai-train=no" → until (ms epoch).
+  // Only used to stop queueing more of their URLs; every page is still judged on its own.
+  const headerOptOut = new Map<string, number>()
   // Totals of pages in rotated-out dataset archives (persisted in crawler-state.json).
   let archived: ArchivedTotals = emptyArchived(SECTORS.length)
   const maxMB = opts.datasetMaxMB === undefined ? 2048 : Number(opts.datasetMaxMB)
@@ -344,6 +356,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       for (const raw of s.seeds) {
         const norm = normalizeUrl(raw)
         if (!norm) continue
+        // The operator denylist overrides the hard-coded seeds.
+        if (isDenylisted(norm.host, norm.path, norm.search)) continue
         const r = frontier.push(
           {
             url: norm.fetchUrl,
@@ -546,11 +560,13 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     }
     hosts.setCrawlDelay(host, r.crawlDelayMs)
     const cd = r.crawlDelayMs > 0 ? ` · crawl-delay ${fmtSec(r.crawlDelayMs)}` : ''
-    tr(rt, 'fetch', `robots.txt ${r.status} for ${host} · ${r.allowAll ? 'allow all' : 'rules loaded'}${cd} · ${r.ms} ms`, {
+    const cs = r.contentSignal ? ` · content-signal ${truncate(r.contentSignal, 60)}` : ''
+    tr(rt, 'fetch', `robots.txt ${r.status} for ${host} · ${r.allowAll ? 'allow all' : 'rules loaded'}${cd}${cs} · ${r.ms} ms`, {
       host,
       status: r.status,
       crawlDelayMs: r.crawlDelayMs,
       ms: r.ms,
+      ...(r.contentSignal ? { contentSignal: r.contentSignal } : {}),
     })
     return { ok: true, fetched: true }
   }
@@ -621,6 +637,9 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     }
 
     try {
+      // Operator denylist: never send anything to a listed host, not even for robots.txt
+      // (the frontier is purged when the list changes; this catches the rest).
+      if (isDenylistedUrl(e.url)) return { kind: 'skip', reason: `${e.host} is on the operator denylist · dropped` }
       const g0 = await robotsFor(e.url, e.host)
       if (g0.kind === 'stop') return stopping
       if (g0.kind === 'fail') return { kind: 'error', reason: g0.reason, url: e.url, host: e.host }
@@ -636,6 +655,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
         const g = await polite(host)
         if (g.kind === 'stop') return stopping
         if (g.kind === 'defer') return defer(url, key, host, hopsBefore + redirects)
+        // Re-checked per request: the list may have changed during robots.txt / a politeness wait.
+        if (isDenylistedUrl(url)) return { kind: 'skip', reason: `${host} is on the operator denylist · dropped` }
 
         let res: FetchOnceResult
         requested.add(host)
@@ -748,8 +769,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   }
 
   // ── links → frontier ────────────────────────────────────────────────────
-  function enqueueLinks(ex: Extracted, from: NormUrl, fromSector: number, depth: number, pageScore: number): { picks: FrontierPick[]; total: number; newDomains: string[] } {
-    const out = { picks: [] as FrontierPick[], total: 0, newDomains: [] as string[] }
+  function enqueueLinks(ex: Extracted, from: NormUrl, fromSector: number, depth: number, pageScore: number): { picks: FrontierPick[]; total: number; newDomains: string[]; optOut: number } {
+    const out = { picks: [] as FrontierPick[], total: 0, newDomains: [] as string[], optOut: 0 }
     if (depth > MAX_DEPTH) return out
     const cands = new Map<string, LinkCand>()
     for (const l of ex.links) {
@@ -764,6 +785,13 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       if (!known && isBlockedHost(n.host, n.path)) continue
       // Don't waste a frontier slot on a URL the host's (cached) robots.txt already forbids.
       if (!robots.isAllowed(n.fetchUrl)) continue
+      // …nor fetch pages whose text could never be kept: the site opted out of AI
+      // training (Content-Signal ai-train=no or an AI-crawler disallow) for this URL.
+      const hdrUntil = headerOptOut.get(n.host)
+      if ((hdrUntil !== undefined && hdrUntil > Date.now()) || robots.aiTrainSignal(n.fetchUrl)?.value === 'no' || robots.trainingOptOut(n.fetchUrl)) {
+        out.optOut++
+        continue
+      }
 
       const a = phraseHits(l.text)
       const p = phraseHits(pathWords(n.path))
@@ -872,6 +900,44 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     touchDomain(rec.host)
   }
 
+  // ── operator denylist ───────────────────────────────────────────────────
+  /**
+   * Hide stored pages of denylisted URLs from search / recent / GPU jobs (the
+   * in-memory views; dataset.jsonl is not rewritten). Order is preserved.
+   */
+  function hideDeniedPages(): number {
+    let w = 0
+    for (let r = 0; r < records.length; r++) {
+      const rec = records[r]
+      if (isDenylistedUrl(rec.url)) {
+        if (recordById.get(rec.id) === rec) recordById.delete(rec.id)
+        continue
+      }
+      if (w !== r) {
+        records[w] = rec
+        vecs[w] = vecs[r]
+        hay[w] = hay[r]
+      }
+      w++
+    }
+    const n = records.length - w
+    records.length = w
+    vecs.length = w
+    hay.length = w
+    return n
+  }
+
+  /** Re-read denylist.json; on a change drop matching queued URLs and hide matching pages. */
+  function reloadDenylist(force = false): void {
+    const r = denylist.reload(force)
+    if (!r.changed && !force) return
+    const dropped = frontier.dropWhere((q) => isDenylistedUrl(q.url))
+    const hidden = hideDeniedPages()
+    if (r.changed || dropped || hidden) {
+      console.log(`[crawler] denylist ${denylist.path}: ${r.size} entr${r.size === 1 ? 'y' : 'ies'} · dropped ${fmtInt(dropped)} queued URLs · hid ${fmtInt(hidden)} stored pages`)
+    }
+  }
+
   // ── the agent loop ──────────────────────────────────────────────────────
   async function step(rt: AgentRt): Promise<void> {
     const a = rt.info
@@ -958,19 +1024,31 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     const tdmHeader = (res.tdmReservation ?? '').trim() === '1'
     const tdmReserved = ex.tdmReserved || tdmHeader || /(^|[\s,])noai($|[\s,])/.test(xr)
     const aiOptOut = tdmReserved ? null : robots.trainingOptOut(finalUrl)
+    // Content-Signal (contentsignals.org) from the response header or robots.txt: either "ai-train=no" opts out.
+    const csHeader = parseContentSignal(res.contentSignal)['ai-train'] ?? null
+    const csRobots = robots.aiTrainSignal(finalUrl)
+    const aiTrainNo = csHeader === 'no' || csRobots?.value === 'no'
+    if (csHeader === 'no') {
+      headerOptOut.delete(final.host) // re-insert: Map order = age order for the trim below
+      headerOptOut.set(final.host, Date.now() + ROBOTS_TTL_MS)
+      if (headerOptOut.size > MAX_HEADER_OPTOUT_HOSTS) headerOptOut.delete(headerOptOut.keys().next().value as string)
+    }
+    // Accusation boards name and accuse real people: never stored, their links not followed.
+    const board = accusationBoard(final.host, ex.text)
 
     const prior = hostPrior(final.host)
     const tasted: TasteResult = taste(ex.text, prior)
     const pageSector = urlSector(final.host, final.path, e.sector)
-    const disc = nofollow ? { picks: [], total: 0, newDomains: [] as string[] } : enqueueLinks(ex, final, pageSector, e.depth + 1, tasted.score)
+    const disc = nofollow || board ? { picks: [], total: 0, newDomains: [] as string[], optOut: 0 } : enqueueLinks(ex, final, pageSector, e.depth + 1, tasted.score)
     const relNofollow = nofollow ? 0 : ex.links.reduce((n, l) => n + (l.nofollow ? 1 : 0), 0)
     emitAgent(rt)
     const newDom = disc.newDomains.length ? ` · ${disc.newDomains.length} new domain${disc.newDomains.length > 1 ? 's' : ''}` : ''
+    const optOutStr = disc.optOut ? ` · ${fmtInt(disc.optOut)} AI-opt-out links skipped` : ''
     tr(
       rt,
       'parse',
-      `extracted ${fmtInt(ex.words)} words · ${fmtInt(ex.links.length)} links · title '${truncate(ex.title, 64)}' · +${fmtInt(disc.total)} to frontier${newDom}${nofollow ? ' · nofollow' : ''}${relNofollow ? ` · ${fmtInt(relNofollow)} rel=nofollow skipped` : ''}`,
-      { words: ex.words, links: ex.links.length, newLinks: disc.total, newDomains: disc.newDomains.length, relNofollow },
+      `extracted ${fmtInt(ex.words)} words · ${fmtInt(ex.links.length)} links · title '${truncate(ex.title, 64)}' · +${fmtInt(disc.total)} to frontier${newDom}${nofollow ? ' · nofollow' : ''}${relNofollow ? ` · ${fmtInt(relNofollow)} rel=nofollow skipped` : ''}${optOutStr}`,
+      { words: ex.words, links: ex.links.length, newLinks: disc.total, newDomains: disc.newDomains.length, relNofollow, optOutLinks: disc.optOut },
     )
     for (const h of disc.newDomains) {
       const d = domains.get(h)
@@ -988,7 +1066,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     const termStr = tasted.top.length ? tasted.top.slice(0, 3).map(([t, n]) => `${t} ×${n}`).join(', ') : 'no crypto terms'
     const text = ex.text.length > MAX_TEXT_CHARS ? ex.text.slice(0, MAX_TEXT_CHARS) : ex.text
     let tokens = 0
-    const keepable = tasted.score >= ACCEPT_SCORE && tasted.distinct >= MIN_DISTINCT_TERMS && !noindex && !tdmReserved && !aiOptOut
+    const keepable = tasted.score >= ACCEPT_SCORE && tasted.distinct >= MIN_DISTINCT_TERMS && !noindex && !tdmReserved && !aiOptOut && !aiTrainNo && !board
     if (keepable && text.length > 0) {
       try {
         tokens = encode(text).length
@@ -1011,7 +1089,14 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     if (tdmReserved) {
       return reject(rt, `dropped — TDM rights reserved (${tdmHeader ? 'tdm-reservation header' : ex.tdmReserved ? 'tdm-reservation / noai meta' : 'X-Robots-Tag noai'})`, finalUrl, final.host, tasted.score)
     }
+    if (aiTrainNo) {
+      return reject(rt, 'dropped — AI-training opt-out (content-signal)', finalUrl, final.host, tasted.score, {
+        source: csHeader === 'no' ? 'header' : 'robots.txt',
+        contentSignal: csHeader === 'no' ? truncate(res.contentSignal ?? '', 160) : (csRobots?.raw ?? null),
+      })
+    }
     if (aiOptOut) return reject(rt, `dropped — TDM rights reserved (robots.txt disallows ${aiOptOut})`, finalUrl, final.host, tasted.score)
+    if (board) return reject(rt, `dropped — accusation board (${board}) · posts about named people are not collected`, finalUrl, final.host, tasted.score)
     if (ex.words < 20) return reject(rt, `dropped — no readable text (${ex.words} words; JS-rendered page?)`, finalUrl, final.host, tasted.score)
     if (tasted.score < ACCEPT_SCORE) {
       return reject(rt, `dropped — low relevance ${tasted.score.toFixed(2)} (needs ${ACCEPT_SCORE.toFixed(2)})`, finalUrl, final.host, tasted.score)
@@ -1021,6 +1106,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     }
     if (tokens < MIN_TOKENS) return reject(rt, `dropped — too thin: ${tokens} tokens (needs ${MIN_TOKENS})`, finalUrl, final.host, tasted.score, { tokens })
     if (!domains.has(final.host)) return reject(rt, `dropped — ${final.host} was never admitted`, finalUrl, final.host, tasted.score)
+    // The denylist may have changed while this page was in flight.
+    if (isDenylistedUrl(finalUrl)) return reject(rt, `dropped — ${final.host} is on the operator denylist`, finalUrl, final.host, tasted.score)
 
     // DEDUPE
     const tDedupe = Date.now()
@@ -1100,6 +1187,13 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       simhash: rec.simhash,
       hash,
       vec: f32ToB64(vec),
+      // What the opt-out checks saw at fetch time (a stored page passed all of them).
+      prov: {
+        robotsStatus: robots.statusFor(finalUrl),
+        robotsAllowed: true,
+        tdm: false,
+        aiTrain: csHeader === 'yes' || csRobots?.value === 'yes' ? 'yes' : null,
+      },
     }
     void writer.append(line)
     try {
@@ -1225,10 +1319,26 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   }
 
   async function init(): Promise<void> {
+    // The denylist must be active before any seed is queued or any page reloaded.
+    reloadDenylist(true)
     initSeedHosts()
     await loadPersisted()
+    const hidden = hideDeniedPages()
+    if (hidden > 0) console.log(`[crawler] denylist: ${fmtInt(hidden)} reloaded pages hidden from search / recent / GPU jobs`)
     enqueueSeeds()
     for (const d of domains.values()) touchDomain(d.info.host)
+    const denyEvery = denylistReloadMs()
+    if (denyEvery > 0) {
+      const denyTimer = setInterval(() => {
+        try {
+          reloadDenylist()
+        } catch (e) {
+          console.warn('[crawler] denylist reload failed:', errMsg(e))
+        }
+      }, denyEvery)
+      denyTimer.unref?.()
+      timers.push(denyTimer)
+    }
     const reseed = setInterval(() => {
       try {
         const n = enqueueSeeds()
