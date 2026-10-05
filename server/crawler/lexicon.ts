@@ -90,11 +90,58 @@ const GROUPS: [number, string][] = [
 export interface LexEntry {
   label: string // display form, e.g. "zk-rollup"
   weight: number
+  /** unambiguous crypto vocabulary (see CORE_LABELS) */
+  core: boolean
 }
+
+/**
+ * Unambiguous crypto vocabulary. A page needs at least 2 distinct core terms for
+ * its weighted hit rate to count in full: generic or polysemous words
+ * (tokenization, covenant, halving, finality, staking, exploit, cryptography,
+ * hash function, private key, dao, airdrop, mica, kraken, ico, ens, mining,
+ * bridge, block ...) never carry an off-topic page on their own. Numbered
+ * standards (EIP-/ERC-/BIP-/SIMD-n) are core as well.
+ */
+const CORE_LABELS = [
+  // chains, assets, core concepts
+  'blockchain', 'bitcoin', 'ethereum', 'cryptocurrency', 'solana', 'web3', 'mainnet', 'testnet', 'satoshi', 'btc', 'altcoin',
+  'on-chain', 'onchain', 'off-chain', 'offchain', 'genesis block', 'block explorer', 'crypto asset', 'crypto wallet',
+  'polkadot', 'parachain', 'cardano', 'tezos', 'monero', 'zcash', 'litecoin', 'dogecoin', 'near protocol', 'chainlink', 'filecoin', 'arweave', 'ipfs', 'cosmos sdk',
+  // bitcoin
+  'utxo', 'mempool', 'lightning network', 'taproot', 'segwit', 'tapscript', 'p2pkh', 'p2sh', 'p2wpkh', 'p2wsh', 'p2tr', 'psbt', 'miniscript',
+  'op_ctv', 'op_cat', 'op_return', 'htlc', 'coinjoin', 'payjoin', 'silent payments', 'bitcoin core', 'bitcoin script', 'nakamoto consensus', 'musig2', 'bolt12', 'mining pool',
+  // ethereum
+  'smart contract', 'evm', 'solidity', 'vyper', 'calldata', 'gwei', 'validator client', 'beacon chain', 'beacon node', 'consensus layer', 'execution layer',
+  'execution client', 'consensus client', 'proto-danksharding', 'danksharding', 'peerdas', 'account abstraction', 'proposer-builder separation', 'epbs', 'casper ffg', 'gasper',
+  'blob transaction', 'blobspace', 'kzg commitment', 'pectra', 'dencun', 'shapella', 'fusaka', 'glamsterdam', 'delegatecall', 'selfdestruct', 'create2', 'eoa', 'paymaster',
+  'geth', 'reth', 'nethermind', 'erigon', 'besu', 'prysm', 'teku', 'lodestar', 'deposit contract', 'solo staking', 'ethereum name service', 'eip', 'erc',
+  // layer 2
+  'rollup', 'optimistic rollup', 'zk-rollup', 'zkrollup', 'layer 2', 'layer-2', 'zkevm', 'op stack', 'superchain', 'eigenlayer', 'eigenda', 'restaking', 'l2beat', 'arbitrum', 'zksync', 'starknet', 'celestia',
+  // cryptography / consensus with no life outside crypto
+  'zk-snark', 'snark', 'zk-stark', 'plonk', 'groth16', 'halo2', 'secp256k1', 'bls12-381', 'zkvm', 'circom', 'risc zero',
+  'proof of stake', 'proof-of-stake', 'delegated proof of stake', 'proof of work', 'proof-of-work', 'tendermint', 'cometbft', 'double spend', 'double-spend', '51% attack', 'proof of history',
+  // solana
+  'sealevel', 'spl token', 'firedancer', 'lamport', 'program derived address', 'jito', 'agave validator',
+  // defi / mev / markets
+  'defi', 'decentralized finance', 'stablecoin', 'automated market maker', 'impermanent loss', 'concentrated liquidity', 'liquidity pool', 'flash loan', 'liquid staking',
+  'total value locked', 'tvl', 'dex', 'decentralized exchange', 'usdc', 'usdt', 'wbtc', 'weth', 'steth', 'yield farming', 'depeg',
+  'makerdao', 'uniswap', 'aave', 'lido', 'rocket pool', 'curve finance', 'compound finance', 'ethena', 'pendle', 'dydx', 'cowswap', 'cow swap', 'sushiswap', 'pancakeswap', 'synthetix',
+  'mev', 'maximal extractable value', 'mev-boost', 'flashbots', 'sandwich attack', 'ultrasound money',
+  'nft', 'non-fungible token', 'initial coin offering', 'bitcoin etf', 'spot bitcoin etf', 'ether etf', 'crypto exchange', 'binance', 'coinbase', 'ftx',
+  'crypto market', 'crypto industry', 'crypto lending', 'crypto regulation', 'cbdc', 'central bank digital currency',
+  // wallets / tooling / governance
+  'metamask', 'trezor', 'ledger nano', 'walletconnect', 'sign-in with ethereum', 'siwe', 'bitcoin address', 'ethereum address', 'web3.js', 'ethers.js', 'openzeppelin',
+  'tornado cash', 'rug pull', 'wallet drainer', 'flash loan attack', 'on-chain governance', 'onchain governance', 'gnosis safe', 'tokenomics',
+]
+const CORE_STANDARDS = new Set(['eip', 'erc', 'bip', 'simd'])
 
 export interface TasteResult {
   score: number
   words: number
+  /** distinct lexicon terms matched */
+  distinct: number
+  /** distinct core (unambiguous) terms matched */
+  core: number
   weightedHits: number
   hitsPer1000: number
   /** top terms by weighted contribution, display labels */
@@ -119,7 +166,7 @@ for (const [w, list] of GROUPS) {
     if (!key) continue
     const prev = LEX.get(key)
     // Keep the highest weight if a term appears in two groups.
-    if (!prev || prev.weight < w) LEX.set(key, { label, weight: w })
+    if (!prev || prev.weight < w) LEX.set(key, { label, weight: w, core: false })
     const toks = key.split(' ')
     const first = toks[0]
     MAX_LEN_BY_FIRST.set(first, Math.max(MAX_LEN_BY_FIRST.get(first) ?? 1, toks.length))
@@ -134,7 +181,17 @@ for (const [key, e] of LEX) {
   if (s && s !== e) e.label = s.label
 }
 
+const CORE_KEYS = new Set(CORE_LABELS.map(normPhrase))
+for (const e of LEX.values()) e.core = CORE_KEYS.has(normPhrase(e.label))
+
+/** Core labels missing from the lexicon (should be empty; checked by server/crawler/_taste.ts). */
+export const CORE_MISSING = [...CORE_KEYS].filter((k) => !LEX.has(k))
+
 export const LEXICON_SIZE = LEX.size
+/** Weight below which a term counts as generic (its total is capped at the strong total). */
+const GENERIC_WEIGHT = 0.7
+/** Distinct core terms needed for the hit rate to count in full. */
+const CORE_FOR_FULL = 2
 
 /** Numbered standards: EIP-4844 / ERC-20 / BIP-340 / SIMD-0096 / ELIP / RIP / NIP excluded (too ambiguous). */
 const STD_WEIGHT: Record<string, number> = { eip: 1.3, erc: 1.2, bip: 1.2, simd: 1.2, rip: 0.8, cip: 0.6, aip: 0.9, sip: 0.5 }
@@ -163,9 +220,9 @@ function lookup(key: string): LexEntry | undefined {
 }
 
 /**
- * Longest-match scan. Calls `hit(label, weight)` once per matched occurrence.
+ * Longest-match scan. Calls `hit(label, weight, core)` once per matched occurrence.
  */
-function scan(tokens: string[], hit: (label: string, weight: number) => void): void {
+function scan(tokens: string[], hit: (label: string, weight: number, core: boolean) => void): void {
   const n = tokens.length
   let i = 0
   while (i < n) {
@@ -173,13 +230,13 @@ function scan(tokens: string[], hit: (label: string, weight: number) => void): v
     // Numbered standards first: "eip 4844", "eip4844", "erc 20".
     const sw = STD_WEIGHT[t]
     if (sw !== undefined && i + 1 < n && /^\d{1,5}$/.test(tokens[i + 1])) {
-      hit(`${t}-${tokens[i + 1]}`, sw)
+      hit(`${t}-${tokens[i + 1]}`, sw, CORE_STANDARDS.has(t))
       i += 2
       continue
     }
     const fused = STD_FUSED.exec(t)
     if (fused) {
-      hit(`${fused[1]}-${fused[2]}`, STD_WEIGHT[fused[1]] ?? 1)
+      hit(`${fused[1]}-${fused[2]}`, STD_WEIGHT[fused[1]] ?? 1, CORE_STANDARDS.has(fused[1]))
       i += 1
       continue
     }
@@ -189,7 +246,7 @@ function scan(tokens: string[], hit: (label: string, weight: number) => void): v
       const key = len === 1 ? t : tokens.slice(i, i + len).join(' ')
       const e = lookup(key)
       if (e) {
-        hit(e.label, e.weight)
+        hit(e.label, e.weight, e.core)
         matched = len
         break
       }
@@ -202,37 +259,47 @@ function scan(tokens: string[], hit: (label: string, weight: number) => void): v
  * Relevance score per spec:
  *   score = 0.75 * (1 - exp(-weightedHitsPer1000Words / 9)) + 0.25 * hostPrior   (clamped 0..1)
  * Each term's count is capped at max(4, words/250) so one polysemous word
- * ("mining", "bridge") cannot carry an off-topic page on its own.
+ * ("mining", "bridge") cannot carry an off-topic page on its own; generic terms
+ * (weight < 0.7) add at most as much as the strong terms do; and the hit rate is
+ * damped by the number of distinct CORE terms (full weight from 2), so a page
+ * without unambiguous crypto vocabulary falls back to the host-prior floor.
  */
 export function taste(text: string, hostPrior: number): TasteResult {
   const tokens = tokenize(text)
   const words = tokens.length
-  const counts = new Map<string, { n: number; w: number }>()
-  scan(tokens, (label, weight) => {
+  const counts = new Map<string, { n: number; w: number; core: boolean }>()
+  scan(tokens, (label, weight, core) => {
     const c = counts.get(label)
     if (c) c.n++
-    else counts.set(label, { n: 1, w: weight })
+    else counts.set(label, { n: 1, w: weight, core })
   })
   const cap = Math.max(4, words / 250)
-  let weighted = 0
+  let strong = 0
+  let generic = 0
+  let core = 0
   const contrib: [string, number, number][] = []
-  for (const [label, { n, w }] of counts) {
+  for (const [label, { n, w, core: isCore }] of counts) {
     const c = w * Math.min(n, cap)
-    weighted += c
+    if (w >= GENERIC_WEIGHT) strong += c
+    else generic += c
+    if (isCore) core++
     contrib.push([label, n, c])
   }
+  const weighted = strong + Math.min(generic, strong)
   contrib.sort((a, b) => b[2] - a[2] || b[1] - a[1])
   const per1000 = words > 0 ? (weighted / words) * 1000 : 0
   // Very short texts get a damped rate so 3 words of "bitcoin wallet" don't score 1.0,
-  // and pages matching fewer than 3 distinct terms are damped so a single
-  // polysemous word ("mining", "bridge") cannot carry an off-topic page.
+  // and pages with fewer than 2 distinct core terms are damped (to zero without
+  // any) so tokenizer docs, CVE write-ups or council minutes cannot pass.
   const lengthDamp = words >= 150 ? 1 : words / 150
-  const diversityDamp = Math.min(1, counts.size / 3)
+  const diversityDamp = Math.min(1, core / CORE_FOR_FULL)
   const s = 0.75 * (1 - Math.exp(-(per1000 * lengthDamp * diversityDamp) / 9)) + 0.25 * hostPrior
   const score = Math.max(0, Math.min(1, s))
   return {
     score,
     words,
+    distinct: counts.size,
+    core,
     weightedHits: weighted,
     hitsPer1000: per1000,
     terms: contrib.slice(0, 6).map((c) => c[0]),

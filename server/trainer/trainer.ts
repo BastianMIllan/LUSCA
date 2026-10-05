@@ -11,6 +11,13 @@
 //   "SEPIACK1" | u32 headerLen | header JSON (utf8) | pad to 8 |
 //   f32 params[N] | f32 adam.m[N] | f32 adam.v[N] | f64 history[count×5]
 // where each history row is (step, loss, val|NaN, tokens, ts).
+//
+// Checkpoint safety: writes go to sepia.ckpt.tmp (fsync'd), the previous file is
+// kept as sepia.ckpt.bak, and the tmp is renamed over sepia.ckpt (retried; the live
+// file is never overwritten in place). Only ENOENT means "no checkpoint yet": any
+// other read error disables checkpoint writes for this process so an existing
+// file is never replaced by fresh weights, and an undecodable file is moved aside
+// (sepia.ckpt.corrupt-<ts>) before sepia.ckpt.tmp and sepia.ckpt.bak are tried.
 import { Worker } from 'node:worker_threads'
 import { createReadStream, promises as fsp } from 'node:fs'
 import * as path from 'node:path'
@@ -46,6 +53,7 @@ const SNAPSHOT_TIMEOUT_MS = 15_000
 const STOP_TIMEOUT_MS = 10_000
 const MAX_GEN_CHARS = 600
 const MAX_PROMPT_CHARS = 400
+const RETRYABLE_FS = new Set(['EPERM', 'EBUSY', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE'])
 
 interface Snapshot {
   step: number
@@ -73,6 +81,7 @@ const r4 = (x: number) => Math.round(x * 1e4) / 1e4
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null
 const num = (x: unknown, d = 0) => (typeof x === 'number' && Number.isFinite(x) ? x : d)
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException)?.code ?? ''
 
 function isSnapshot(x: unknown): x is Snapshot {
   return (
@@ -278,6 +287,8 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
   let lastSnap: Snapshot | null = null // newest weights known on this thread
   let savedStep = -1
   let savingP: Promise<boolean> | null = null
+  let ckptWritesDisabled = false // an existing checkpoint could not be read: never overwrite it
+  let warnedDisabled = false
 
   // Requests to the worker.
   let reqSeq = 0
@@ -555,55 +566,113 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
     restartTimer.unref()
   }
 
-  async function loadCheckpoint(): Promise<boolean> {
-    let buf: Buffer
-    try {
-      buf = await fsp.readFile(ckptPath)
-    } catch {
-      return false // no checkpoint yet
-    }
-    try {
-      const ck = decodeCheckpoint(buf)
-      lastSnap = ck.snap
-      savedStep = ck.snap.step
-      history = ck.history
-      sampleList = ck.samples
-      step = ck.snap.step
-      if (history.length) lastLoss = history[history.length - 1].loss
-      for (let i = history.length - 1; i >= 0; i--) {
-        const v = history[i].val
-        if (v !== null) {
-          lastVal = v
-          break
-        }
+  /** Read a file, retrying transient lock errors (antivirus / backup on Windows). */
+  async function readWithRetry(file: string): Promise<{ ok: true; buf: Buffer } | { ok: false; code: string; msg: string }> {
+    let last: unknown = null
+    for (let i = 0; i < 6; i++) {
+      try {
+        return { ok: true, buf: await fsp.readFile(file) }
+      } catch (e) {
+        last = e
+        if (!RETRYABLE_FS.has(errCode(e))) break
+        await delay(100 * 2 ** i)
       }
-      log(`restored ${CKPT_FILE}: step ${step}, ${history.length} loss points, ${sampleList.length} samples`)
-      return true
-    } catch (e) {
-      warn(`ignoring unreadable ${CKPT_FILE} (${errMsg(e)}) — starting fresh`)
-      return false
+    }
+    return { ok: false, code: errCode(last) || 'EUNKNOWN', msg: errMsg(last) }
+  }
+
+  function applyCheckpoint(ck: ReturnType<typeof decodeCheckpoint>) {
+    lastSnap = ck.snap
+    savedStep = ck.snap.step
+    history = ck.history
+    sampleList = ck.samples
+    step = ck.snap.step
+    if (history.length) lastLoss = history[history.length - 1].loss
+    for (let i = history.length - 1; i >= 0; i--) {
+      const v = history[i].val
+      if (v !== null) {
+        lastVal = v
+        break
+      }
     }
   }
 
+  async function loadCheckpoint(): Promise<boolean> {
+    const r = await readWithRetry(ckptPath)
+    if (!r.ok) {
+      if (r.code === 'ENOENT') return false // no checkpoint yet
+      ckptWritesDisabled = true
+      warn(`cannot read ${CKPT_FILE} (${r.code}: ${r.msg}) — training from fresh weights with checkpoint writes DISABLED so the existing file is never overwritten; fix it and restart`)
+      return false
+    }
+    try {
+      applyCheckpoint(decodeCheckpoint(r.buf))
+      log(`restored ${CKPT_FILE}: step ${step}, ${history.length} loss points, ${sampleList.length} samples`)
+      return true
+    } catch (e) {
+      const aside = `${ckptPath}.corrupt-${Date.now()}`
+      let moved = true
+      try {
+        await fsp.rename(ckptPath, aside)
+      } catch {
+        moved = false
+      }
+      warn(`unreadable ${CKPT_FILE} (${errMsg(e)})${moved ? ` — kept as ${path.basename(aside)}` : ''}`)
+    }
+    for (const f of [`${ckptPath}.tmp`, `${ckptPath}.bak`]) {
+      const rr = await readWithRetry(f)
+      if (!rr.ok) continue
+      try {
+        applyCheckpoint(decodeCheckpoint(rr.buf))
+        savedStep = -1 // rewrite sepia.ckpt from the recovered copy at the next save
+        log(`restored ${path.basename(f)}: step ${step}, ${history.length} loss points, ${sampleList.length} samples`)
+        return true
+      } catch (e) {
+        warn(`ignoring unreadable ${path.basename(f)} (${errMsg(e)})`)
+      }
+    }
+    warn('no usable checkpoint backup — starting fresh')
+    return false
+  }
+
   async function writeCheckpoint(snap: Snapshot) {
+    if (ckptWritesDisabled) throw new Error(`checkpoint writes disabled (existing ${CKPT_FILE} could not be read at boot)`)
     const buf = encodeCheckpoint(snap, history, sampleList)
     await fsp.mkdir(dataDir, { recursive: true })
     const tmp = `${ckptPath}.tmp`
-    await fsp.writeFile(tmp, buf)
+    const fh = await fsp.open(tmp, 'w')
+    try {
+      await fh.writeFile(buf)
+      await fh.sync() // durable before it can replace the live checkpoint
+    } finally {
+      await fh.close()
+    }
+    try {
+      await fsp.copyFile(ckptPath, `${ckptPath}.bak`)
+    } catch (e) {
+      if (errCode(e) !== 'ENOENT') warn(`checkpoint backup failed: ${errMsg(e)}`)
+    }
     for (let i = 0; ; i++) {
       try {
         await fsp.rename(tmp, ckptPath)
         break
-      } catch {
-        // Windows can transiently refuse to replace a file (AV scanners, open
-        // handles); retry, then fall back to copying over the old checkpoint.
-        if (i >= 5) {
-          await fsp.copyFile(tmp, ckptPath)
-          await fsp.rm(tmp, { force: true })
-          break
-        }
+      } catch (e) {
+        // Windows can transiently refuse to replace a file (AV scanners, open handles).
+        // Never copy over the live checkpoint: give up on this save (the complete tmp
+        // stays as a recovery copy) and let the next interval try again.
+        if (i >= 8 || !RETRYABLE_FS.has(errCode(e))) throw new Error(`could not replace ${CKPT_FILE} (${errCode(e) || errMsg(e)}); previous checkpoint kept, retrying next interval`)
         await delay(150 * (i + 1))
       }
+    }
+    try {
+      const dfd = await fsp.open(dataDir, 'r')
+      try {
+        await dfd.sync()
+      } finally {
+        await dfd.close()
+      }
+    } catch {
+      /* directory fsync unsupported (Windows) */
     }
     savedStep = snap.step
   }
@@ -611,6 +680,11 @@ export function createTrainer(opts: TrainerOptions): TrainerApi {
   async function doSave(): Promise<boolean> {
     if (!worker || !ready) return false
     if (step === savedStep) return false // nothing new since the last save
+    if (ckptWritesDisabled) {
+      if (!warnedDisabled) warn(`checkpoint writes are disabled for this run (${CKPT_FILE} was unreadable at boot)`)
+      warnedDisabled = true
+      return false
+    }
     try {
       const snap = await request('snapshot', {}, SNAPSHOT_TIMEOUT_MS)
       if (!isSnapshot(snap)) throw new Error('malformed snapshot')

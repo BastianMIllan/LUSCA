@@ -2,6 +2,7 @@
 // decoding. Redirects are NOT followed here (redirect: 'manual') so the crawler
 // can apply robots.txt + per-host politeness to every hop.
 import { USER_AGENT } from './util.ts'
+import { assertPublicHost } from './netguard.ts'
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024
 export const PAGE_TIMEOUT_MS = 12_000
@@ -22,6 +23,8 @@ export interface FetchOnceResult {
   ms: number
   retryAfterMs: number | null
   xRobotsTag: string | null
+  /** TDMRep `tdm-reservation` response header ('1' = text-and-data-mining rights reserved). */
+  tdmReservation: string | null
 }
 
 const HTML_TYPES = new Set(['text/html', 'application/xhtml+xml'])
@@ -97,6 +100,8 @@ function retryAfter(h: string | null): number | null {
  */
 export async function fetchOnce(url: string, signal: AbortSignal): Promise<FetchOnceResult> {
   const t0 = Date.now()
+  // Never talk to loopback / private / link-local space, whatever the hostname says.
+  await assertPublicHost(new URL(url).hostname)
   const res = await fetch(url, {
     method: 'GET',
     redirect: 'manual',
@@ -121,6 +126,7 @@ export async function fetchOnce(url: string, signal: AbortSignal): Promise<Fetch
     ms: 0,
     retryAfterMs: retryAfter(res.headers.get('retry-after')),
     xRobotsTag: res.headers.get('x-robots-tag'),
+    tdmReservation: res.headers.get('tdm-reservation'),
   }
 
   if (REDIRECTS.has(res.status)) {

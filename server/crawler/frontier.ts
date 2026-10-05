@@ -15,6 +15,8 @@ export interface QueueEntry {
   why: string
   parent: string | null
   seed: boolean
+  /** Redirect hops already followed before this entry was (re)queued — caps requeue ping-pong. */
+  hops?: number
 }
 
 export const PER_HOST_CAP = 400

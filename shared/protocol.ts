@@ -91,7 +91,7 @@ export interface LossPoint {
   step: number;
   loss: number;          // train loss (nats/char)
   val: number | null;    // validation loss
-  tokens: number;        // chars seen so far
+  tokens: number;        // characters predicted so far (steps × batch)
   ts: number;
 }
 

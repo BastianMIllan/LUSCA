@@ -11,8 +11,14 @@
 // Env: PORT (8787) · LUSCA_AGENTS (24) · LUSCA_PACE (1) · LUSCA_DATA (server/data)
 //      LUSCA_DATASET_MAX_MB (2048; rotate dataset.jsonl into an archive past this, 0 = never)
 //      LUSCA_DATASET_KEEP (0 = keep every archive; else delete the oldest beyond N)
-//      HOST (127.0.0.1) · LUSCA_TRUST_PROXY (0) · LUSCA_CORS_ORIGINS (comma list)
+//      HOST (127.0.0.1) · LUSCA_CORS_ORIGINS (comma list)
+//      LUSCA_TRUST_PROXY (0; N = number of reverse proxies in front, X-Forwarded-For is read
+//      N entries from the right) · LUSCA_TRUSTED_PROXIES (comma list; default loopback)
+//      LUSCA_LEDGER_RESET=1 (start a fresh INK ledger when ledger.json is unreadable)
 //      NODE_ENV=development disables static serving of dist/.
+//
+// One process per data directory: <data>/.lock holds the owner's pid (refreshed every
+// 10 s); a second server pointed at the same directory waits up to 20 s, then refuses.
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -50,6 +56,8 @@ function floatEnv(name: string, def: number, min: number, max: number): number {
 }
 
 const PORT = intEnv('PORT', 8787, 0, 65535)
+const TRUST_PROXY = /^(true|yes)$/i.test(process.env.LUSCA_TRUST_PROXY?.trim() ?? '') ? 1 : intEnv('LUSCA_TRUST_PROXY', 0, 0, 16)
+const TRUSTED_PROXIES = (process.env.LUSCA_TRUSTED_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean)
 const AGENTS = intEnv('LUSCA_AGENTS', 24, 1, 64) // the crawler caps agents at 64
 const PACE = floatEnv('LUSCA_PACE', 1, 0, 20)
 const DATASET_MAX_MB = intEnv('LUSCA_DATASET_MAX_MB', 2048, 0, 1_048_576)
@@ -68,6 +76,94 @@ process.on('unhandledRejection', (reason) => {
 process.on('uncaughtException', (err) => {
   log.error('process', 'uncaught exception:', err?.stack ?? err)
 })
+
+// ─── data-dir lock ──────────────────────────────────────────────────────────
+
+const LOCK_WAIT_MS = 20_000 // a restarting server (tsx watch) may still be shutting down
+const LOCK_REFRESH_MS = 10_000
+const LOCK_STALE_MS = 35_000 // not refreshed for this long → the owner is gone (or its pid was reused)
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function sleepSync(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * Exclusive lock on the data directory so two servers never overwrite each other's
+ * ledger.json / sepia.ckpt / dataset.jsonl. Returns a release function.
+ */
+function lockDataDir(dir: string): () => void {
+  const lockPath = path.join(dir, '.lock')
+  const deadline = Date.now() + LOCK_WAIT_MS
+  let warned = false
+  for (;;) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx')
+      try {
+        fs.writeSync(fd, `${process.pid}\n${new Date().toISOString()}\n`)
+      } finally {
+        fs.closeSync(fd)
+      }
+      break
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+    }
+    let pid = NaN
+    let age = 0
+    try {
+      pid = parseInt(fs.readFileSync(lockPath, 'utf8'), 10)
+      age = Date.now() - fs.statSync(lockPath).mtimeMs
+    } catch {
+      continue // vanished meanwhile: retry
+    }
+    const fresh = age < LOCK_STALE_MS
+    // An empty / half-written lock that is seconds old belongs to a server starting right now.
+    const held = Number.isInteger(pid) && pid > 0 ? pid !== process.pid && pidAlive(pid) && fresh : age < 5_000
+    if (!held) {
+      log.warn('boot', `removing stale lock ${lockPath} (pid ${Number.isNaN(pid) ? '?' : pid})`)
+      try {
+        fs.rmSync(lockPath, { force: true })
+      } catch {
+        /* retry */
+      }
+      continue
+    }
+    if (Date.now() >= deadline) throw new Error(`data directory ${dir} is in use by another LUSCA server (pid ${pid}); set LUSCA_DATA to a different directory`)
+    if (!warned) {
+      warned = true
+      log.warn('boot', `data directory locked by pid ${pid} — waiting up to ${LOCK_WAIT_MS / 1000} s for it to exit…`)
+    }
+    sleepSync(500)
+  }
+  const refresh = setInterval(() => {
+    try {
+      const now = new Date()
+      fs.utimesSync(lockPath, now, now)
+    } catch {
+      /* removed by an operator: nothing to refresh */
+    }
+  }, LOCK_REFRESH_MS)
+  refresh.unref()
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    clearInterval(refresh)
+    try {
+      if (parseInt(fs.readFileSync(lockPath, 'utf8'), 10) === process.pid) fs.rmSync(lockPath, { force: true })
+    } catch {
+      /* already gone */
+    }
+  }
+}
 
 // ─── boot ───────────────────────────────────────────────────────────────────
 
@@ -111,10 +207,18 @@ async function main() {
     log.error('boot', `cannot create data dir ${DATA_DIR}:`, (e as Error).message)
     process.exit(1)
   }
+  let releaseLock: () => void
+  try {
+    releaseLock = lockDataDir(DATA_DIR)
+  } catch (e) {
+    log.error('boot', (e as Error).message)
+    process.exit(1)
+  }
 
   const hub = createHub({
     distDir: DIST_DIR,
-    trustProxy: process.env.LUSCA_TRUST_PROXY === '1',
+    trustProxy: TRUST_PROXY,
+    trustedProxies: TRUSTED_PROXIES,
     corsOrigins: (process.env.LUSCA_CORS_ORIGINS ?? '').split(',').filter(Boolean),
   })
 
@@ -159,6 +263,7 @@ async function main() {
     if (code === 'EADDRINUSE') log.error('boot', `port ${PORT} is already in use — is another LUSCA server running? (set PORT=...)`)
     else log.error('boot', 'listen failed:', (e as Error)?.message ?? e)
     await coordinator.stop().catch(() => undefined)
+    releaseLock()
     process.exit(1)
   }
 
@@ -207,8 +312,11 @@ async function main() {
   process.on('SIGINT', () => void shutdown('SIGINT'))
   process.on('SIGTERM', () => void shutdown('SIGTERM'))
   if (process.platform === 'win32') process.on('SIGBREAK', () => void shutdown('SIGBREAK'))
-  // Last-chance ledger save if something calls process.exit elsewhere.
-  process.on('exit', () => coordinator.flushSync())
+  // Last-chance ledger save if something calls process.exit elsewhere; then free the data dir.
+  process.on('exit', () => {
+    coordinator.flushSync()
+    releaseLock()
+  })
 }
 
 void main().catch((e) => {

@@ -4,6 +4,8 @@ import { parse, NodeType, type HTMLElement, type Node, type TextNode } from 'nod
 export interface RawLink {
   url: string // absolute http(s), fragment stripped
   text: string // anchor text (collapsed, ≤ 120 chars)
+  /** every anchor to this url carries rel="nofollow" / "ugc" / "sponsored": never followed */
+  nofollow: boolean
 }
 
 export interface Extracted {
@@ -14,6 +16,8 @@ export interface Extracted {
   canonical: string | null
   noindex: boolean
   nofollow: boolean
+  /** Text-and-data-mining / AI-training rights reserved (<meta name="tdm-reservation" content="1"> or robots "noai"). */
+  tdmReserved: boolean
 }
 
 const PARSE_OPTS = {
@@ -21,6 +25,9 @@ const PARSE_OPTS = {
   // Keep elements whose closing tag is missing (e.g. an unclosed <div class="markdown-body">)
   // instead of dropping them and lifting their children — otherwise main-content selectors miss.
   parseNoneClosedTags: true,
+  // An <a> opened while another is still open closes the previous one (as the HTML
+  // spec does); otherwise every unclosed anchor contains the rest of the document.
+  fixNestedATags: true,
   // false = drop the element's contents entirely (no raw text kept)
   blockTextElements: { script: false, style: false, noscript: false, template: false },
 }
@@ -81,11 +88,52 @@ function cleanText(raw: string): string {
   return out.join('\n')
 }
 
+const BLOCK_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure',
+  'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'summary',
+  'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
+])
+const MAX_TEXT_WALK_NODES = 200_000
+const NL = String.fromCharCode(10)
+
+/**
+ * Block-aware text without recursion: node-html-parser's structuredText / text
+ * getters recurse per nesting level and overflow the stack on pages with
+ * thousands of unclosed elements.
+ */
+function iterativeText(root: HTMLElement): string {
+  const parts: string[] = []
+  const stack: (Node | null)[] = [root] // null = end of a block element
+  let visited = 0
+  while (stack.length && visited < MAX_TEXT_WALK_NODES) {
+    const n = stack.pop()
+    if (n === null) {
+      parts.push(NL)
+      continue
+    }
+    if (!n) continue
+    visited++
+    if (n.nodeType === NodeType.TEXT_NODE) {
+      parts.push((n as TextNode).text)
+      continue
+    }
+    if (n.nodeType !== NodeType.ELEMENT_NODE) continue
+    const block = BLOCK_TAGS.has(((n as HTMLElement).rawTagName ?? '').toLowerCase())
+    if (block) {
+      parts.push(NL)
+      stack.push(null)
+    }
+    const kids = n.childNodes
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
+  }
+  return parts.join('')
+}
+
 function textOf(el: HTMLElement): string {
   try {
     return cleanText(el.structuredText)
   } catch {
-    return cleanText(el.text)
+    return cleanText(iterativeText(el))
   }
 }
 
@@ -140,15 +188,47 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+const ANCHOR_TEXT_MAX = 120
+const ANCHOR_RAW_BUDGET = 1024 // raw characters gathered before collapsing whitespace
+
+/**
+ * Anchor text without walking the whole subtree: a depth-first walk that stops
+ * once enough text is collected (an unclosed <a> can contain the rest of the page).
+ */
+function anchorText(a: HTMLElement): string {
+  let raw = ''
+  const stack: Node[] = [a]
+  let visited = 0
+  while (stack.length && raw.length < ANCHOR_RAW_BUDGET && visited < 4000) {
+    const n = stack.pop() as Node
+    visited++
+    if (n.nodeType === NodeType.TEXT_NODE) {
+      raw += (n as TextNode).text
+      continue
+    }
+    const kids = n.childNodes
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
+  }
+  return collapse(raw.length > ANCHOR_RAW_BUDGET ? raw.slice(0, ANCHOR_RAW_BUDGET) : raw)
+}
+
 function metaContent(root: HTMLElement, sel: string): string {
   const v = root.querySelector(sel)?.getAttribute('content')
   return v ? collapse(v) : ''
 }
 
+// Pathological nesting (thousands of unclosed elements) used to overflow the stack in
+// the recursive text getters; text is now gathered iteratively when that happens.
+// (Re-parsing with parseNoneClosedTags: false is NOT a fallback: that mode is
+// quadratic on deep unclosed nesting — ~16 s for 5000 unclosed <div>.)
 export function extract(rawHtml: string, baseUrl: string): Extracted {
+  return extractWith(rawHtml, baseUrl, PARSE_OPTS)
+}
+
+function extractWith(rawHtml: string, baseUrl: string, opts: typeof PARSE_OPTS): Extracted {
   // node-html-parser keeps a doctype / XML prolog as a text node; drop them up front.
   const html = rawHtml.replace(/^\s*(<\?xml[^>]*>\s*)?(<!doctype[^>]*>)?/i, '')
-  const root = parse(html, PARSE_OPTS)
+  const root = parse(html, opts)
 
   // <base href> changes how relative links resolve.
   let base = baseUrl
@@ -164,12 +244,20 @@ export function extract(rawHtml: string, baseUrl: string): Extracted {
   // Meta robots (only the generic "robots" and our own bot name apply to us).
   let noindex = false
   let nofollow = false
+  let tdmReserved = false
   for (const m of root.querySelectorAll('meta[name]')) {
     const name = (m.getAttribute('name') ?? '').toLowerCase()
-    if (name !== 'robots' && name !== 'luscabot') continue
     const c = (m.getAttribute('content') ?? '').toLowerCase()
+    // TDMRep (W3C CG): machine-readable text-and-data-mining reservation (EU DSM Art. 4(3)).
+    if (name === 'tdm-reservation') {
+      if (c.trim() === '1') tdmReserved = true
+      continue
+    }
+    if (name !== 'robots' && name !== 'luscabot') continue
     if (c.includes('noindex') || c.includes('none')) noindex = true
     if (c.includes('nofollow') || c.includes('none')) nofollow = true
+    // "noai" opts the text out of AI training ("noimageai" only concerns images, which are never kept).
+    if (/(^|[\s,])noai($|[\s,])/.test(c)) tdmReserved = true
   }
 
   let canonical: string | null = null
@@ -190,7 +278,7 @@ export function extract(rawHtml: string, baseUrl: string): Extracted {
 
   // Links are collected BEFORE chrome removal: docs sidebars and forum topic
   // lists live in <nav>/<aside>, and they are exactly what a crawler needs.
-  const linkMap = new Map<string, string>()
+  const linkMap = new Map<string, { text: string; nofollow: boolean }>()
   for (const a of root.querySelectorAll('a[href]')) {
     if (linkMap.size >= 3000) break
     const href = (a.getAttribute('href') ?? '').trim()
@@ -204,13 +292,20 @@ export function extract(rawHtml: string, baseUrl: string): Extracted {
     if (abs.protocol !== 'http:' && abs.protocol !== 'https:') continue
     abs.hash = ''
     const url = abs.toString()
-    let text = collapse(a.text)
+    const rel = (a.getAttribute('rel') ?? '').toLowerCase().split(/\s+/)
+    const nf = rel.some((r) => r === 'nofollow' || r === 'ugc' || r === 'sponsored')
+    let text = anchorText(a)
     if (!text) text = collapse(a.getAttribute('title') ?? a.getAttribute('aria-label') ?? '')
-    if (text.length > 120) text = text.slice(0, 119).trimEnd() + '…'
+    if (text.length > ANCHOR_TEXT_MAX) text = text.slice(0, ANCHOR_TEXT_MAX - 1).trimEnd() + '…'
     const prev = linkMap.get(url)
-    if (prev === undefined || text.length > prev.length) linkMap.set(url, text)
+    // A url is followable if ANY anchor to it is (an editorial link next to a ugc one).
+    if (prev === undefined) linkMap.set(url, { text, nofollow: nf })
+    else {
+      if (text.length > prev.text.length) prev.text = text
+      if (!nf) prev.nofollow = false
+    }
   }
-  const links: RawLink[] = [...linkMap].map(([url, text]) => ({ url, text }))
+  const links: RawLink[] = [...linkMap].map(([url, l]) => ({ url, text: l.text, nofollow: l.nofollow }))
 
   // Strip chrome, then pick the main content block.
   for (const el of root.querySelectorAll(JUNK)) {
@@ -255,7 +350,7 @@ export function extract(rawHtml: string, baseUrl: string): Extracted {
   // Pages built entirely inside <header>/<form>/etc: fall back to a gentle pass.
   if (text.length < 200) {
     try {
-      const light = parse(html, PARSE_OPTS)
+      const light = parse(html, opts)
       for (const el of light.querySelectorAll('script, style, noscript, template, svg, iframe, nav')) el.remove()
       const lb = (light.querySelector('body') as HTMLElement | null) ?? light
       const t = textOf(lb)
@@ -266,5 +361,5 @@ export function extract(rawHtml: string, baseUrl: string): Extracted {
   }
 
   const words = text ? text.split(/\s+/).filter(Boolean).length : 0
-  return { title, text, words, links, canonical, noindex, nofollow }
+  return { title, text, words, links, canonical, noindex, nofollow, tdmReserved }
 }

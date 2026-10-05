@@ -11,6 +11,9 @@ export interface NormUrl {
   search: string
 }
 
+/** Special-use / local-network-only DNS suffixes (RFC 6761, 6762, 8375 and common LAN conventions). */
+const LOCAL_SUFFIX = /\.(localhost|local|internal|home\.arpa|localdomain|lan|intranet|corp|private|test|invalid|example|onion)$/
+
 const TRACKING_PARAM = /^(utm_[a-z0-9_]*|ref|ref_src|ref_url|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_hsenc|_hsmi|_ga|yclid)$/i
 
 /** File extensions that are never HTML pages. */
@@ -65,8 +68,11 @@ export function normalizeUrl(raw: string, base?: string): NormUrl | null {
   let host = u.hostname.toLowerCase()
   if (host.endsWith('.')) host = host.slice(0, -1)
   if (!host || !host.includes('.') || host === 'localhost') return null
-  // Never crawl raw IPs or private ranges.
+  // Never crawl raw IPs or private ranges (names that only resolve on a local
+  // network are refused here; netguard.ts refuses public-looking names that
+  // resolve to private addresses at fetch time).
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[')) return null
+  if (LOCAL_SUFFIX.test(host)) return null
   u.hostname = host
   u.hash = ''
   if ((u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80')) u.port = ''

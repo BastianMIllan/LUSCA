@@ -174,7 +174,12 @@ export function createStubCrawler(opts: Partial<CrawlerOptions> & { initialPages
     },
     vectorCount: () => pages.length,
     vectors: (offset, n) => slice(offset, n),
-    newestVectors: (n) => slice(Math.max(0, pages.length - n), n),
+    newestVectors: (n) => {
+      // newest first (contract): entry k is page index length-1-k
+      const k = Math.max(0, Math.min(n, pages.length))
+      const s = slice(pages.length - k, k)
+      return { ids: s.ids.reverse(), vecs: s.vecs.reverse() }
+    },
     markSemanticDup(pageId, dupOfId, sim) {
       dups.push({ pageId, dupOfId, sim })
     },

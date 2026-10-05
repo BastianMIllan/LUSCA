@@ -266,7 +266,7 @@ async function main() {
   const zone: Zone = zoneFor(bench.gflops)
   const zinfo = ZONES.find((z) => z.zone === zone) ?? ZONES[0]
   process.stdout.write(
-    `  ${dim('bench  ')} ${bold(fmtG(bench.gflops))} GFLOPS ${dim(`(median of ${bench.runs.length} · N=${bench.n} · 1 thread)`)} → ${hot(zone)} ${dim(`· ${zinfo.name} · weight ×${zinfo.weight}`)}\n`,
+    `  ${dim('bench  ')} ${bold(fmtG(bench.gflops))} GFLOPS ${dim(`(median of ${bench.runs.length} · N=${bench.n} · 1 thread)`)} → ${hot(zone)} ${dim(`· ${zinfo.name} · ink bonus ×${zinfo.bonus.toFixed(2)}`)}\n`,
   )
   process.stdout.write(`  ${dim('server ')} ${args.server}\n`)
   process.stdout.write(`  ${dim('label  ')} ${label}\n`)

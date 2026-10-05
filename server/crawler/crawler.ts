@@ -3,12 +3,17 @@
 // Each agent runs: seek → fetch → parse → taste → dedupe → store (or reject /
 // error) → seek … forever, against the live web, politely:
 //   • robots.txt per origin (1 h cache; 4xx = allow all; 5xx/timeout = pause host 10 min)
-//   • ≤ 1 request in flight per host, ≥ max(2000 ms, Crawl-delay) between requests
-//   • 12 s timeout, text/html only, 2 MB body cap, redirects re-checked against robots
+//   • ≤ 1 request in flight per host, ≥ max(2000 ms, Crawl-delay ≤ 60 s) between
+//     requests — including robots.txt and every redirect hop on the same host
+//   • 12 s timeout, text/html only, 2 MB body cap, redirects re-checked against robots,
+//     and a redirect to an unknown host goes through new-domain admission
+//   • only public addresses (netguard.ts), rel=nofollow/ugc/sponsored links are not followed
 //   • 3 consecutive errors → host backoff 5 min
-// Accepted pages are appended to <dataDir>/dataset.jsonl and handed to the trainer.
+// Accepted pages are appended to <dataDir>/dataset.jsonl and handed to the trainer,
+// unless the page reserves text-and-data-mining rights (TDMRep header/meta, robots
+// "noai", or a robots.txt group for GPTBot / CCBot / Google-Extended disallowing it).
 import { encode, setMergeCacheSize } from 'gpt-tokenizer'
-import type { CrawlerApi, CrawlerOptions, Emit } from '../contracts.ts'
+import { SPAWN_TTL_MS, type CrawlerApi, type CrawlerOptions, type Emit, type SpawnErrorCode } from '../contracts.ts'
 import type { AgentInfo, AgentState, DomainInfo, FrontierPick, PageRecord, SectorInfo, ServerMsg, Stats, Trace } from '../../shared/protocol.ts'
 import { AGENT_NAMES, ROMAN, SECTORS, agentCode, sectorForHost } from '../../shared/sectors.ts'
 import { vectorize, VEC_DIM } from '../../shared/vectorize.ts'
@@ -61,7 +66,13 @@ const RESEED_EVERY_MS = 20 * 60_000
 const STATE_SAVE_EVERY_MS = 30_000
 const MAX_REDIRECTS = 5
 const REDIRECT_HOST_WAIT_MS = 4000
+// An agent sleeps through a politeness pause up to this long itself; a longer
+// one (big Crawl-delay) hands the URL back to the frontier and the host's nextAt
+// is charged on release.
+const MAX_INLINE_WAIT_MS = 10_000
 const RATE_WINDOW_MS = 60_000
+const MIN_DISTINCT_TERMS = 3
+const RETIRE_CHECK_MS = 60_000
 
 /** Minimum dwell per state at pace 1 (ms) so humans can follow each sucker. */
 const DWELL: Partial<Record<AgentState, number>> = {
@@ -78,6 +89,11 @@ interface AgentRt {
   info: AgentInfo
   traces: Ring<Trace>
   loop: Promise<void> | null
+  /** Spawned agents retire at this time (0 = never, genesis). */
+  retireAt: number
+  retired: boolean
+  /** The agent loop has fully exited (a retired slot may only be reused then). */
+  loopDone: boolean
 }
 
 interface DomainRec {
@@ -93,6 +109,9 @@ interface PickResult {
   waitReason: string
   waitHost: string | null
 }
+
+/** Result of a politeness / robots gate inside fetchStage. */
+type Gate = { kind: 'ok' } | { kind: 'defer' } | { kind: 'stop' } | { kind: 'fail'; reason: string }
 
 type FetchOutcome =
   | { kind: 'page'; res: FetchOnceResult; finalUrl: string; final: NormUrl; redirects: number; totalMs: number }
@@ -158,6 +177,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   const titleById = new Map<string, string>()
   const records: PageRecord[] = [] // oldest → newest, capped at MEMORY_PAGES
   const vecs: Float32Array[] = [] // parallel to records
+  const hay: string[] = [] // parallel to records: lowercased search text, built once per page
   const recordById = new Map<string, PageRecord>()
   const semanticDups = new Set<string>()
   const domains = new Map<string, DomainRec>()
@@ -231,7 +251,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     return d
   }
 
-  function takeAdmitToken(): boolean {
+  function refillAdmitTokens(): void {
     const now = Date.now()
     if (admitTokens >= ADMIT_BURST) admitRefillAt = now
     const add = Math.floor((now - admitRefillAt) / ADMIT_REFILL_MS)
@@ -239,8 +259,35 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       admitTokens = Math.min(ADMIT_BURST, admitTokens + add)
       admitRefillAt += add * ADMIT_REFILL_MS
     }
+  }
+
+  function takeAdmitToken(): boolean {
+    refillAdmitTokens()
     if (admitTokens < 1) return false
     admitTokens--
+    return true
+  }
+
+  /**
+   * Why an unknown host may NOT be admitted via a redirect (same gates as a
+   * discovered link: blocklist, new-domain priority floor, 250-host budget,
+   * admission rate limit), or null when it may. Does not consume a token.
+   */
+  function redirectAdmissionBlock(n: NormUrl, priority: number): string | null {
+    if (domains.has(n.host)) return null
+    if (isBlockedHost(n.host, n.path)) return 'blocked host'
+    if (priority < NEW_DOMAIN_MIN_PRIORITY) return `priority ${priority.toFixed(2)} below the new-domain floor ${NEW_DOMAIN_MIN_PRIORITY.toFixed(2)}`
+    if (admittedHosts >= MAX_ADMITTED_HOSTS) return `new-domain budget spent (${MAX_ADMITTED_HOSTS})`
+    refillAdmitTokens()
+    if (admitTokens < 1) return 'new-domain admission rate limit'
+    return null
+  }
+
+  /** Admit an unknown redirect target (after robots allowed it): discovered, host prior 0.5. */
+  function commitRedirectAdmission(host: string, fromSector: number): boolean {
+    if (domains.has(host)) return true
+    if (admittedHosts >= MAX_ADMITTED_HOSTS || !takeAdmitToken()) return false
+    addDomain(host, sectorForHost(host, fromSector), true)
     return true
   }
 
@@ -341,9 +388,52 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       },
       traces: new Ring<Trace>(AGENT_TRACES),
       loop: null,
+      retireAt: origin === 'spawned' ? Date.now() + SPAWN_TTL_MS : 0,
+      retired: false,
+      loopDone: false,
     }
     agents.push(rt)
     return rt
+  }
+
+  /** Re-use a retired spawned agent's slot (ids stay stable and agents[] stays ≤ MAX_AGENTS). */
+  function reviveSlot(rt: AgentRt, sector: number, slot: number, name: string, owner: string | null): void {
+    rt.info = {
+      ...rt.info,
+      code: agentCode(sector, slot),
+      name,
+      sector,
+      slot,
+      state: 'idle',
+      since: Date.now(),
+      url: null,
+      host: null,
+      title: null,
+      pages: 0,
+      tokens: 0,
+      rejected: 0,
+      errors: 0,
+      lastScore: null,
+      origin: 'spawned',
+      owner,
+    }
+    rt.traces = new Ring<Trace>(AGENT_TRACES)
+    rt.loop = null
+    rt.retireAt = Date.now() + SPAWN_TTL_MS
+    rt.retired = false
+    rt.loopDone = false
+  }
+
+  const liveAgents = () => agents.filter((a) => !a.retired)
+
+  function retireExpired(): void {
+    const now = Date.now()
+    for (const rt of agents) {
+      if (rt.retired || !rt.retireAt || rt.retireAt > now) continue
+      rt.retired = true
+      trace(rt, rt.info.id, 'idle', `retired after ${Math.round(SPAWN_TTL_MS / 3_600_000)} h — spawned agents are temporary`)
+      if (!rt.loop) rt.loopDone = true
+    }
   }
 
   for (let i = 0; i < genesisCount; i++) {
@@ -477,6 +567,10 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   async function fetchStage(rt: AgentRt, e: QueueEntry): Promise<FetchOutcome> {
     const held = new Set<string>([e.host]) // pickFor already holds e.host
     const requested = new Set<string>() // hosts we actually sent a request to (interval is charged only for those)
+    // End time of this stage's previous request per host: robots.txt GETs and every
+    // redirect hop wait max(2000 ms, Crawl-delay) after it, like any other request.
+    const lastReq = new Map<string, number>()
+    const hopsBefore = Math.max(0, Math.floor(e.hops ?? 0))
     const originOf = (u: string) => {
       try {
         return new URL(u).origin
@@ -484,36 +578,73 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
         return ''
       }
     }
-    try {
-      const robotsWasCached = robots.has(originOf(e.url))
-      const r0 = await ensureRobots(rt, e.url, e.host)
-      if (!robotsWasCached) requested.add(e.host)
-      if (!r0.ok) return running ? { kind: 'error', reason: r0.reason, url: e.url, host: e.host } : { kind: 'skip', reason: 'stopping' }
-      if (!robots.isAllowed(e.url)) return { kind: 'reject', reason: 'blocked by robots.txt', url: e.url, host: e.host }
-      if (r0.fetched) {
-        // The robots.txt GET was a request to this host too — wait one interval before the page.
-        const wait = hosts.intervalMs(e.host)
-        setState(rt, 'sleep')
-        const cd = hosts.get(e.host).crawlDelayMs > 2000 ? 'crawl-delay' : 'robots.txt just fetched'
-        tr(rt, 'sleep', `host cooling ${fmtSec(wait)} (${cd})`, { host: e.host, ms: wait })
-        await sleep(wait, stopCtl.signal)
-        if (!running) return { kind: 'skip', reason: 'stopping' }
-        setState(rt, 'fetch')
+    const stopping: FetchOutcome = { kind: 'skip', reason: 'stopping' }
+
+    /** Wait out the host interval since this stage's last request to `host` (or ask to defer it). */
+    async function polite(host: string): Promise<Gate> {
+      const last = lastReq.get(host)
+      if (last === undefined) return { kind: 'ok' }
+      const wait = last + hosts.intervalMs(host) - Date.now()
+      if (wait <= 0) return { kind: 'ok' }
+      if (wait > MAX_INLINE_WAIT_MS) return { kind: 'defer' }
+      setState(rt, 'sleep')
+      const why = hosts.get(host).crawlDelayMs > 2000 ? 'crawl-delay' : 'politeness interval'
+      tr(rt, 'sleep', `host cooling ${fmtSec(wait)} (${why} · ${host})`, { host, ms: wait })
+      await sleep(wait, stopCtl.signal)
+      if (!running) return { kind: 'stop' }
+      setState(rt, 'fetch')
+      return { kind: 'ok' }
+    }
+
+    /** Make sure robots.txt for the origin of `url` is known; a fresh fetch counts as a request to `host`. */
+    async function robotsFor(url: string, host: string): Promise<Gate> {
+      const origin = originOf(url)
+      if (!robots.has(origin)) {
+        const g = await polite(host)
+        if (g.kind !== 'ok') return g
       }
+      const cached = robots.has(origin)
+      const r = await ensureRobots(rt, url, host)
+      if (!cached) {
+        requested.add(host)
+        lastReq.set(host, Date.now())
+      }
+      if (!r.ok) return running ? { kind: 'fail', reason: r.reason } : { kind: 'stop' }
+      return { kind: 'ok' }
+    }
+
+    /** Hand the current URL back to the frontier (long Crawl-delay); release() charges the host's nextAt. */
+    const defer = (url: string, key: string, host: string, hops: number): FetchOutcome => {
+      frontier.push({ ...e, url, key, host, sector: urlSector(host, normalizeUrl(url)?.path ?? '/', e.sector), hops }, true)
+      return { kind: 'skip', reason: `crawl-delay ${fmtSec(hosts.intervalMs(host))} on ${host} · requeued` }
+    }
+
+    try {
+      const g0 = await robotsFor(e.url, e.host)
+      if (g0.kind === 'stop') return stopping
+      if (g0.kind === 'fail') return { kind: 'error', reason: g0.reason, url: e.url, host: e.host }
+      if (g0.kind === 'defer') return defer(e.url, e.key, e.host, hopsBefore)
+      if (!robots.isAllowed(e.url)) return { kind: 'reject', reason: 'blocked by robots.txt', url: e.url, host: e.host }
 
       const t0 = Date.now()
       let url = e.url
+      let key = e.key
       let host = e.host
       let redirects = 0
       for (;;) {
+        const g = await polite(host)
+        if (g.kind === 'stop') return stopping
+        if (g.kind === 'defer') return defer(url, key, host, hopsBefore + redirects)
+
         let res: FetchOnceResult
         requested.add(host)
         try {
           // 12 s budget per request (each redirect hop is its own request).
           res = await fetchOnce(url, AbortSignal.any([stopCtl.signal, AbortSignal.timeout(PAGE_TIMEOUT_MS)]))
         } catch (err) {
+          lastReq.set(host, Date.now())
           const info = describeFetchError(err)
-          if (info.aborted || !running) return { kind: 'skip', reason: 'stopping' }
+          if (info.aborted || !running) return stopping
           const tripped = hosts.recordError(host, info.msg)
           return {
             kind: 'error',
@@ -523,54 +654,63 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
             data: { ms: Date.now() - t0, code: info.code },
           }
         }
+        lastReq.set(host, Date.now())
 
         if (res.kind === 'redirect' && res.location) {
           redirects++
-          if (redirects > MAX_REDIRECTS) return { kind: 'error', reason: `too many redirects (> ${MAX_REDIRECTS})`, url, host }
+          if (hopsBefore + redirects > MAX_REDIRECTS) return { kind: 'error', reason: `too many redirects (> ${MAX_REDIRECTS})`, url, host }
           const n = normalizeUrl(res.location)
           if (!n) return { kind: 'reject', reason: `redirect to non-crawlable url`, url, host, data: { status: res.status } }
           const skip = skipReason(n)
           if (skip) return { kind: 'reject', reason: `redirect to ${skip} (${shortUrl(n.fetchUrl, 48)})`, url, host }
-          if (n.host !== host) {
-            if (!held.has(n.host)) {
-              if (!(await acquireWithin(n.host, REDIRECT_HOST_WAIT_MS))) {
-                if (!running) return { kind: 'skip', reason: 'stopping' }
-                // Target host busy/cooling: hand the URL back to the frontier instead of hammering it.
-                frontier.push(
-                  { ...e, url: n.fetchUrl, key: n.key, host: n.host, sector: urlSector(n.host, n.path, e.sector), priority: Math.max(0, e.priority - 0.01) },
-                  true,
-                )
-                return { kind: 'skip', reason: `redirect → ${n.host} busy · requeued` }
-              }
-              held.add(n.host)
+          // An unknown host is admitted exactly like a discovered link — checked before
+          // any request goes to it, committed once its robots.txt allows the target.
+          const unknown = !domains.has(n.host)
+          if (unknown) {
+            const why = redirectAdmissionBlock(n, e.priority)
+            if (why) return { kind: 'reject', reason: `redirect to unadmitted host ${n.host} (${why})`, url, host, data: { status: res.status } }
+          }
+          if (n.host !== host && !held.has(n.host)) {
+            if (!(await acquireWithin(n.host, REDIRECT_HOST_WAIT_MS))) {
+              if (!running) return stopping
+              if (unknown || hopsBefore + redirects >= MAX_REDIRECTS) return { kind: 'skip', reason: `redirect → ${n.host} busy · dropped` }
+              // Known target host busy/cooling: hand the URL back to the frontier instead of hammering it.
+              const pr = frontier.push({
+                ...e,
+                url: n.fetchUrl,
+                key: n.key,
+                host: n.host,
+                sector: urlSector(n.host, n.path, e.sector),
+                priority: Math.max(0, e.priority - 0.01),
+                hops: hopsBefore + redirects,
+              })
+              return { kind: 'skip', reason: `redirect → ${n.host} busy · ${pr === 'ok' ? 'requeued' : `not requeued (${pr})`}` }
             }
-            if (!domains.has(n.host)) {
-              const src = domains.get(e.host)
-              addDomain(n.host, src?.info.sector ?? e.sector, src?.info.discovered ?? true)
-            }
+            held.add(n.host)
           }
           // New origin (other host, or http → https): its own robots.txt applies.
-          const nextOrigin = originOf(n.fetchUrl)
-          if (nextOrigin !== originOf(url)) {
-            const cached = robots.has(nextOrigin)
-            const rr = await ensureRobots(rt, n.fetchUrl, n.host)
-            if (!cached) requested.add(n.host)
-            if (!rr.ok) return running ? { kind: 'error', reason: rr.reason, url: n.fetchUrl, host: n.host } : { kind: 'skip', reason: 'stopping' }
-            if (rr.fetched && robots.isAllowed(n.fetchUrl)) {
-              // Fresh robots.txt GET on the redirect target counts as a request: cool down before the page.
-              const wait = hosts.intervalMs(n.host)
-              setState(rt, 'sleep')
-              tr(rt, 'sleep', `host cooling ${fmtSec(wait)} (${hosts.get(n.host).crawlDelayMs > 2000 ? 'crawl-delay' : 'robots.txt just fetched'} · ${n.host})`, { host: n.host, ms: wait })
-              await sleep(wait, stopCtl.signal)
-              if (!running) return { kind: 'skip', reason: 'stopping' }
-              setState(rt, 'fetch', { url: n.fetchUrl, host: n.host })
+          if (originOf(n.fetchUrl) !== originOf(url)) {
+            const gr = await robotsFor(n.fetchUrl, n.host)
+            if (gr.kind === 'stop') return stopping
+            if (gr.kind === 'fail') return { kind: 'error', reason: gr.reason, url: n.fetchUrl, host: n.host }
+            if (gr.kind === 'defer') {
+              if (unknown) return { kind: 'skip', reason: `redirect → ${n.host} cooling · dropped` }
+              return defer(n.fetchUrl, n.key, n.host, hopsBefore + redirects)
             }
           }
           if (!robots.isAllowed(n.fetchUrl)) {
             return { kind: 'reject', reason: `blocked by robots.txt (redirect → ${shortUrl(n.fetchUrl, 48)})`, url: n.fetchUrl, host: n.host }
           }
+          if (unknown) {
+            if (!commitRedirectAdmission(n.host, e.sector)) {
+              return { kind: 'reject', reason: `redirect to unadmitted host ${n.host} (new-domain budget / rate limit)`, url, host }
+            }
+            const d = domains.get(n.host)
+            tr(rt, 'fetch', `admitted new domain ${n.host} via redirect → arm ${ROMAN[d?.info.sector ?? e.sector]}`, { host: n.host, sector: d?.info.sector ?? e.sector })
+          }
           frontier.markSeen(n.key)
           url = n.fetchUrl
+          key = n.key
           host = n.host
           continue
         }
@@ -612,6 +752,9 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     if (depth > MAX_DEPTH) return out
     const cands = new Map<string, LinkCand>()
     for (const l of ex.links) {
+      // rel="nofollow" / "ugc" / "sponsored": user-posted or paid links are never followed
+      // (on Discourse forums these are exactly the spam vectors for new-domain admission).
+      if (l.nofollow) continue
       const n = normalizeUrl(l.url)
       if (!n || n.key === from.key || cands.has(n.key)) continue
       if (skipReason(n)) continue
@@ -694,6 +837,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   function remember(rec: PageRecord, vec: Float32Array, sim: Sim64, hash: string, key: string | null): void {
     records.push(rec)
     vecs.push(vec)
+    hay.push(`${rec.title}\n${rec.url}\n${rec.terms.join(' ')}\n${rec.excerpt}`.toLowerCase())
     recordById.set(rec.id, rec)
     // Evict the oldest in chunks (amortized O(1); a per-page shift() is O(n) and
     // would make reloading a large dataset quadratic).
@@ -701,6 +845,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       const drop = records.length - MEMORY_PAGES
       const old = records.splice(0, drop)
       vecs.splice(0, drop)
+      hay.splice(0, drop)
       for (const o of old) recordById.delete(o.id)
     }
     storedIds.add(rec.id)
@@ -716,6 +861,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       sectorPages[rec.sector]++
       sectorTokens[rec.sector] += rec.tokens
     }
+    // Live pages always come from an admitted host (step() refuses anything else), so this
+    // only creates domain records when reloading a dataset written by an earlier run.
     const d = domains.get(rec.host) ?? addDomain(rec.host, sectorForHost(rec.host, rec.sector), !seedHosts.has(rec.host))
     d.info.pages++
     d.info.tokens += rec.tokens
@@ -806,18 +953,23 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     const xr = (res.xRobotsTag ?? '').toLowerCase()
     const noindex = ex.noindex || xr.includes('noindex') || xr.includes('none')
     const nofollow = ex.nofollow || xr.includes('nofollow') || xr.includes('none')
+    // Text-and-data-mining reservations: accepted text trains SEPIA, so these opt-outs bind us.
+    const tdmHeader = (res.tdmReservation ?? '').trim() === '1'
+    const tdmReserved = ex.tdmReserved || tdmHeader || /(^|[\s,])noai($|[\s,])/.test(xr)
+    const aiOptOut = tdmReserved ? null : robots.trainingOptOut(finalUrl)
 
     const prior = hostPrior(final.host)
     const tasted: TasteResult = taste(ex.text, prior)
     const pageSector = urlSector(final.host, final.path, e.sector)
     const disc = nofollow ? { picks: [], total: 0, newDomains: [] as string[] } : enqueueLinks(ex, final, pageSector, e.depth + 1, tasted.score)
+    const relNofollow = nofollow ? 0 : ex.links.reduce((n, l) => n + (l.nofollow ? 1 : 0), 0)
     emitAgent(rt)
     const newDom = disc.newDomains.length ? ` · ${disc.newDomains.length} new domain${disc.newDomains.length > 1 ? 's' : ''}` : ''
     tr(
       rt,
       'parse',
-      `extracted ${fmtInt(ex.words)} words · ${fmtInt(ex.links.length)} links · title '${truncate(ex.title, 64)}' · +${fmtInt(disc.total)} to frontier${newDom}${nofollow ? ' · nofollow' : ''}`,
-      { words: ex.words, links: ex.links.length, newLinks: disc.total, newDomains: disc.newDomains.length },
+      `extracted ${fmtInt(ex.words)} words · ${fmtInt(ex.links.length)} links · title '${truncate(ex.title, 64)}' · +${fmtInt(disc.total)} to frontier${newDom}${nofollow ? ' · nofollow' : ''}${relNofollow ? ` · ${fmtInt(relNofollow)} rel=nofollow skipped` : ''}`,
+      { words: ex.words, links: ex.links.length, newLinks: disc.total, newDomains: disc.newDomains.length, relNofollow },
     )
     for (const h of disc.newDomains) {
       const d = domains.get(h)
@@ -835,7 +987,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     const termStr = tasted.top.length ? tasted.top.slice(0, 3).map(([t, n]) => `${t} ×${n}`).join(', ') : 'no crypto terms'
     const text = ex.text.length > MAX_TEXT_CHARS ? ex.text.slice(0, MAX_TEXT_CHARS) : ex.text
     let tokens = 0
-    if (tasted.score >= ACCEPT_SCORE && !noindex && text.length > 0) {
+    const keepable = tasted.score >= ACCEPT_SCORE && tasted.distinct >= MIN_DISTINCT_TERMS && !noindex && !tdmReserved && !aiOptOut
+    if (keepable && text.length > 0) {
       try {
         tokens = encode(text).length
       } catch {
@@ -846,17 +999,27 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       score: Math.round(tasted.score * 1000) / 1000,
       hitsPer1000: Math.round(tasted.hitsPer1000 * 10) / 10,
       words: tasted.words,
+      distinct: tasted.distinct,
+      core: tasted.core,
       tokens,
       terms: tasted.terms.join(', '),
     })
     await dwell('taste', tTaste)
     if (!running) return
     if (noindex) return reject(rt, 'dropped — page asks noindex (meta robots)', finalUrl, final.host, tasted.score)
+    if (tdmReserved) {
+      return reject(rt, `dropped — TDM rights reserved (${tdmHeader ? 'tdm-reservation header' : ex.tdmReserved ? 'tdm-reservation / noai meta' : 'X-Robots-Tag noai'})`, finalUrl, final.host, tasted.score)
+    }
+    if (aiOptOut) return reject(rt, `dropped — TDM rights reserved (robots.txt disallows ${aiOptOut})`, finalUrl, final.host, tasted.score)
     if (ex.words < 20) return reject(rt, `dropped — no readable text (${ex.words} words; JS-rendered page?)`, finalUrl, final.host, tasted.score)
     if (tasted.score < ACCEPT_SCORE) {
       return reject(rt, `dropped — low relevance ${tasted.score.toFixed(2)} (needs ${ACCEPT_SCORE.toFixed(2)})`, finalUrl, final.host, tasted.score)
     }
+    if (tasted.distinct < MIN_DISTINCT_TERMS) {
+      return reject(rt, `dropped — too few distinct crypto terms (${tasted.distinct}, needs ${MIN_DISTINCT_TERMS})`, finalUrl, final.host, tasted.score)
+    }
     if (tokens < MIN_TOKENS) return reject(rt, `dropped — too thin: ${tokens} tokens (needs ${MIN_TOKENS})`, finalUrl, final.host, tasted.score, { tokens })
+    if (!domains.has(final.host)) return reject(rt, `dropped — ${final.host} was never admitted`, finalUrl, final.host, tasted.score)
 
     // DEDUPE
     const tDedupe = Date.now()
@@ -951,7 +1114,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
 
   async function runAgent(rt: AgentRt, delay: number): Promise<void> {
     await sleep(delay, stopCtl.signal)
-    while (running) {
+    while (running && !rt.retired) {
       try {
         await step(rt)
       } catch (err) {
@@ -976,7 +1139,12 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   }
 
   function launch(rt: AgentRt, delay: number): void {
-    rt.loop = runAgent(rt, delay).catch((err) => console.warn('[crawler] agent loop crashed:', err))
+    rt.loopDone = false
+    rt.loop = runAgent(rt, delay)
+      .catch((err) => console.warn('[crawler] agent loop crashed:', err))
+      .finally(() => {
+        rt.loopDone = true
+      })
   }
 
   // ── persistence ─────────────────────────────────────────────────────────
@@ -1077,6 +1245,15 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     }, STATE_SAVE_EVERY_MS)
     saver.unref?.()
     timers.push(saver)
+    const retirer = setInterval(() => {
+      try {
+        retireExpired()
+      } catch (e) {
+        console.warn('[crawler] retire check failed:', errMsg(e))
+      }
+    }, RETIRE_CHECK_MS)
+    retirer.unref?.()
+    timers.push(retirer)
   }
 
   function prunedRate(now: number): { pages: number; tokens: number } {
@@ -1136,14 +1313,15 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     },
 
     agents(): AgentInfo[] {
-      return agents.map((a) => ({ ...a.info }))
+      return liveAgents().map((a) => ({ ...a.info }))
     },
 
     stats(): Pick<Stats, 'pages' | 'tokens' | 'bytes' | 'domains' | 'frontier' | 'rejected' | 'dupes' | 'errors' | 'agentsActive' | 'agentsTotal' | 'pagesPerMin' | 'tokensPerMin' | 'uptime'> {
       const now = Date.now()
       const rate = prunedRate(now)
       let active = 0
-      for (const a of agents) if (a.info.state !== 'idle' && a.info.state !== 'sleep') active++
+      const live = liveAgents()
+      for (const a of live) if (a.info.state !== 'idle' && a.info.state !== 'sleep') active++
       return {
         pages: totals.pages,
         tokens: totals.tokens,
@@ -1154,7 +1332,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
         dupes: totals.dupes,
         errors: totals.errors,
         agentsActive: active,
-        agentsTotal: agents.length,
+        agentsTotal: live.length,
         pagesPerMin: rate.pages,
         tokensPerMin: rate.tokens,
         uptime: startedAt ? Math.floor((now - startedAt) / 1000) : 0,
@@ -1167,7 +1345,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
         pages: sectorPages[s.id],
         tokens: sectorTokens[s.id],
         frontier: frontier.sectorSize(s.id),
-        agents: agents.reduce((n, a) => n + (a.info.sector === s.id ? 1 : 0), 0),
+        agents: agents.reduce((n, a) => n + (!a.retired && a.info.sector === s.id ? 1 : 0), 0),
       }))
     },
 
@@ -1207,8 +1385,8 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
         const r = records[i]
         if (sec !== null && r.sector !== sec) continue
         if (terms.length) {
-          const hay = `${r.title}\n${r.url}\n${r.terms.join(' ')}\n${r.excerpt}`.toLowerCase()
-          if (!terms.every((t) => hay.includes(t))) continue
+          const h = hay[i] ?? ''
+          if (!terms.every((t) => h.includes(t))) continue
         }
         out.push(r)
       }
@@ -1216,16 +1394,27 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     },
 
     spawn(name: string, owner: string | null, sector: number): AgentInfo {
-      if (agents.length >= MAX_AGENTS) throw new Error(`agent limit reached (${MAX_AGENTS})`)
+      const spawnError = (code: SpawnErrorCode, msg: string) => Object.assign(new Error(msg), { code })
+      const live = liveAgents()
+      if (live.length >= MAX_AGENTS) throw spawnError('cap', `agent limit reached (${MAX_AGENTS})`)
       const sec = Number.isInteger(sector) && sector >= 0 && sector < SECTORS.length ? sector : 0
       let handle = String(name ?? '')
         .toLowerCase()
         .replace(/[^a-z0-9_-]+/g, '')
         .slice(0, 16)
       if (!handle) handle = AGENT_NAMES[agents.length % AGENT_NAMES.length]
-      const slot = agents.reduce((m, a) => (a.info.sector === sec ? Math.max(m, a.info.slot + 1) : m), 0)
+      // Names are unique among live agents (no impersonating a genesis sucker).
+      if (live.some((a) => a.info.name.toLowerCase() === handle)) throw spawnError('name-taken', `an agent named "${handle}" already exists`)
+      const slot = live.reduce((m, a) => (a.info.sector === sec ? Math.max(m, a.info.slot + 1) : m), 0)
       const ownerClean = owner == null ? null : String(owner).slice(0, 64) || null
-      const rt = makeAgent(sec, slot, handle, 'spawned', ownerClean)
+      let rt: AgentRt
+      if (agents.length < MAX_AGENTS) rt = makeAgent(sec, slot, handle, 'spawned', ownerClean)
+      else {
+        const free = agents.find((a) => a.retired && a.loopDone && a.info.origin === 'spawned')
+        if (!free) throw spawnError('cap', `agent limit reached (${MAX_AGENTS}) — a retiring agent frees its slot shortly`)
+        reviveSlot(free, sec, slot, handle, ownerClean)
+        rt = free
+      }
       emitAgent(rt)
       trace(rt, rt.info.id, 'idle', `spawned on arm ${ROMAN[sec]} ${SECTORS[sec].name} at slot ${slot + 1}${ownerClean ? ` by ${ownerClean}` : ''}`, {
         sector: sec,

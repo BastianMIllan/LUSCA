@@ -4,13 +4,19 @@ import { createHash } from 'node:crypto'
 export const USER_AGENT = 'LuscaBot/0.1 (+https://lusca.network/bot; research crawler; respects robots.txt)'
 /** Token robots.txt groups are matched against (robots-parser lowercases + strips "/version"). */
 export const ROBOTS_UA = 'LuscaBot'
+/** Agents of AI-training crawlers whose robots.txt opt-outs also bind LuscaBot (its pages train SEPIA). */
+export const AI_TRAINING_UAS = ['GPTBot', 'CCBot', 'Google-Extended']
+/** Largest delay setTimeout honours. */
+export const MAX_TIMER_MS = 2 ** 31 - 1
 
 /**
  * Promise-based sleep that resolves early (never rejects) when `signal` aborts,
  * so a stopping crawler never waits out a long politeness pause.
  */
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0 || signal?.aborted) return Promise.resolve()
+  if (!(ms > 0) || signal?.aborted) return Promise.resolve()
+  // setTimeout turns anything above 2^31-1 ms into a 1 ms timer (TimeoutOverflowWarning).
+  ms = Math.min(ms, MAX_TIMER_MS)
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer)

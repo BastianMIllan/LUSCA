@@ -10,11 +10,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
 import type { ClientMsg, Hello, ModelInfo, SectorInfo, ServerMsg, Stats } from '../shared/protocol.ts'
 import { SECTORS } from '../shared/sectors.ts'
-import type { CoordinatorApi, CrawlerApi, Emit, NeuronConn, TrainerApi } from './contracts.ts'
+import { SPAWN_TTL_MS, type CoordinatorApi, type CrawlerApi, type Emit, type NeuronConn, type TrainerApi } from './contracts.ts'
 import type { LuscaCoordinator } from './neurons/coordinator.ts'
+import { parseV6 } from './crawler/netguard.ts'
 
 // ─── logging ────────────────────────────────────────────────────────────────
 
@@ -72,8 +74,14 @@ export interface HubOptions {
   distDir: string | null
   /** Serve dist/ even when NODE_ENV=development. */
   forceStatic?: boolean
-  /** Trust X-Forwarded-For for client IPs (behind a reverse proxy). */
-  trustProxy?: boolean
+  /**
+   * Trust X-Forwarded-For for client IPs (behind a reverse proxy): `true` / 1 = take
+   * the rightmost entry (appended by our proxy), N = the N-th from the right (N
+   * proxies in a chain). Honoured only for requests arriving from `trustedProxies`.
+   */
+  trustProxy?: boolean | number
+  /** Addresses of the reverse proxies allowed to set X-Forwarded-For (default: loopback). */
+  trustedProxies?: string[]
   /** Extra allowed CORS origins in addition to localhost ones. */
   corsOrigins?: string[]
 }
@@ -99,20 +107,29 @@ const emptySectors = (): SectorInfo[] => SECTORS.map((s) => ({ id: s.id, pages: 
 
 const BODY_LIMIT = 16 * 1024
 const WS_MAX_PAYLOAD = 1024 * 1024        // inbound; job results are a few KB
-const SOFT_BUFFER = 4 * 1024 * 1024       // above this, skip non-essential messages for that client
-const HARD_BUFFER = 64 * 1024 * 1024      // above this the client is hopelessly behind → terminate
+const SOFT_BUFFER = 4 * 1024 * 1024       // above this, skip non-essential / snapshot messages for that client
+const HARD_BUFFER = 20 * 1024 * 1024      // above this the client is hopelessly behind → terminate (largest job ≈ 11.6 MB)
+const SLOW_CLIENT_MS = 30_000             // continuously above SOFT_BUFFER this long → terminate
+const TOTAL_BUFFER_LIMIT = 512 * 1024 * 1024 // all clients together: shed non-essential traffic, defer neuron jobs
 const HEARTBEAT_MS = 30_000
 const STATS_MS = 1_000
-const MAX_CLIENTS = 4_000
+const MAX_CLIENTS = 2_000
 const MAX_CLIENTS_PER_IP = 64
 const NON_ESSENTIAL = new Set<ServerMsg['t']>(['trace', 'agent', 'discover', 'reject'])
+/** Snapshots replaced by the next one: skipped (not queued) for a backed-up client. */
+const SNAPSHOT = new Set<ServerMsg['t']>(['stats', 'neurons'])
 const DIRECT_ONLY = new Set<ServerMsg['t']>(['job', 'neuron.ok'])
+const AGENT_COALESCE_MS = 100             // 'agent' snapshots: latest per agent id within this window
+const SEND_BUDGET_PER_SEC = 60_000        // ws sends/s across clients before non-essential traffic is sampled out
+const HELLO_CACHE_MS = 1_000
 const GENERATE_CONCURRENCY = 2
 const GENERATE_TIMEOUT_MS = 20_000
 const MSG_RATE = 30                        // inbound ws messages per second (sustained)
 const MSG_BURST = 90
+const SPAWNS_PER_IP_LIVE = 2               // spawned agents per IP within SPAWN_TTL_MS (they retire after it)
+const SPAWNS_PER_HOUR = 10                 // all clients together
 
-/** Sliding-window per-key limiter. take() → 0 when allowed, else ms until allowed. */
+/** Sliding-window per-key limiter. take() → 0 when allowed (and recorded), else ms until allowed. */
 function createLimiter(windowMs: number, max: number) {
   const hits = new Map<string, number[]>()
   const sweep = setInterval(() => {
@@ -120,20 +137,43 @@ function createLimiter(windowMs: number, max: number) {
     for (const [k, ts] of hits) if (!ts.length || ts[ts.length - 1] <= cutoff) hits.delete(k)
   }, 60_000)
   sweep.unref?.()
+  const live = (key: string, now: number) => {
+    const ts = (hits.get(key) ?? []).filter((t) => t > now - windowMs)
+    hits.set(key, ts)
+    return ts
+  }
   return {
+    /** ms until a take() would be allowed (0 = now); records nothing. */
+    check(key: string): number {
+      const now = Date.now()
+      const ts = live(key, now)
+      return ts.length >= max ? ts[0] + windowMs - now : 0
+    },
     take(key: string): number {
       const now = Date.now()
-      const ts = (hits.get(key) ?? []).filter((t) => t > now - windowMs)
-      if (ts.length >= max) {
-        hits.set(key, ts)
-        return ts[0] + windowMs - now
-      }
+      const ts = live(key, now)
+      if (ts.length >= max) return ts[0] + windowMs - now
       ts.push(now)
-      hits.set(key, ts)
       return 0
     },
     stop: () => clearInterval(sweep),
   }
+}
+
+/** Limiter key for an address: IPv4-mapped IPv6 unwrapped, IPv6 reduced to its /64 (one subscriber). */
+export function ipKey(raw: string): string {
+  let ip = raw.trim().replace(/^\[|\]$/g, '')
+  if (/^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(ip)) ip = ip.slice(7)
+  if (isIP(ip) === 6) {
+    const h = parseV6(ip)
+    if (h) return `${h.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`
+  }
+  return ip || 'unknown'
+}
+
+function isLoopbackAddr(ip: string): boolean {
+  const s = ip.replace(/^::ffff:/i, '')
+  return s === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s)
 }
 
 class HttpError extends Error {
@@ -228,6 +268,8 @@ interface Client {
   refillAt: number
   dropped: number
   connectedAt: number
+  /** Since when the socket has been continuously above SOFT_BUFFER (0 = not). */
+  overSoftSince: number
 }
 
 export function createHub(opts: HubOptions): Hub {
@@ -235,15 +277,32 @@ export function createHub(opts: HubOptions): Hub {
   const clients = new Set<Client>()
   const perIp = new Map<string, number>()
   const spawnLimit = createLimiter(10_000, 1)
+  const spawnLiveLimit = createLimiter(SPAWN_TTL_MS, SPAWNS_PER_IP_LIVE)
+  const spawnGlobalLimit = createLimiter(60 * 60_000, SPAWNS_PER_HOUR)
   const generateLimit = createLimiter(60_000, 30)
+  const pagesLimit = createLimiter(60_000, 60)
+  const helloLimit = createLimiter(60_000, 60)
+  const statsLimit = createLimiter(60_000, 120)
+  const wsConnectLimit = createLimiter(10_000, 20)
+  const limiters = [spawnLimit, spawnLiveLimit, spawnGlobalLimit, generateLimit, pagesLimit, helloLimit, statsLimit, wsConnectLimit]
   let generating = 0
   let shuttingDown = false
   let statsTimer: NodeJS.Timeout | null = null
   let heartbeatTimer: NodeJS.Timeout | null = null
+  let agentTimer: NodeJS.Timeout | null = null
+  const pendingAgents = new Map<number, ServerMsg>()
+  let totalBuffered = 0
+  let sendWindowAt = 0
+  let sendWindowCount = 0
+  let helloCache: { at: number; json: string } | null = null
+  let loopbackOnly = false
   const startedAt = Date.now()
 
   const corsExtra = new Set((opts.corsOrigins ?? []).map((o) => o.trim().replace(/\/$/, '')).filter(Boolean))
   const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9-]+\.localhost)(:\d{1,5})?$/i
+  const LOCAL_HOST_HEADER = /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|[a-z0-9-]+\.localhost)(:\d{1,5})?$/i
+  const trustHops = typeof opts.trustProxy === 'number' ? Math.max(0, Math.floor(opts.trustProxy)) : opts.trustProxy ? 1 : 0
+  const trustedProxies = new Set((opts.trustedProxies ?? []).map((s) => s.trim().replace(/^::ffff:/i, '')).filter(Boolean))
 
   const distDir = opts.distDir ? path.resolve(opts.distDir) : null
   const staticEnabled = !!distDir && (opts.forceStatic || process.env.NODE_ENV !== 'development')
@@ -294,10 +353,24 @@ export function createHub(opts: HubOptions): Hub {
     }
   }
 
+  /** Serialized hello, rebuilt at most once per second and shared by REST and every ws greeting. */
+  function helloJson(): string {
+    const now = Date.now()
+    if (helloCache && now - helloCache.at < HELLO_CACHE_MS && modules) return helloCache.json
+    const json = JSON.stringify(buildHello())
+    helloCache = { at: now, json }
+    return json
+  }
+
   // ── websocket fan-out ──
 
   function sendRaw(c: Client, data: string) {
     if (c.ws.readyState !== WebSocket.OPEN) return
+    if (c.ws.bufferedAmount > HARD_BUFFER) {
+      log.warn('ws', `terminating ${c.id} (${c.ip}): ${(c.ws.bufferedAmount / 1048576).toFixed(0)} MB backlog`)
+      c.ws.terminate()
+      return
+    }
     c.ws.send(data, (err) => {
       if (err) logThrottled('ws.send', err)
     })
@@ -311,12 +384,56 @@ export function createHub(opts: HubOptions): Hub {
       logThrottled(`serialize(${msg.t})`, e)
       return
     }
-    if (c.ws.bufferedAmount > HARD_BUFFER) {
-      log.warn('ws', `terminating ${c.id} (${c.ip}): ${(c.ws.bufferedAmount / 1048576).toFixed(0)} MB backlog`)
-      c.ws.terminate()
-      return
-    }
     sendRaw(c, data)
+  }
+
+  /** Account `cost` sends in the current 1 s window; false when the window budget is spent. */
+  function budget(cost: number, essential: boolean): boolean {
+    const now = Date.now()
+    if (now - sendWindowAt >= 1000) {
+      sendWindowAt = now
+      sendWindowCount = 0
+    }
+    if (!essential && sendWindowCount + cost > SEND_BUDGET_PER_SEC) return false
+    sendWindowCount += cost
+    return true
+  }
+
+  function broadcast(msg: ServerMsg) {
+    if (clients.size === 0) return
+    const skippable = NON_ESSENTIAL.has(msg.t)
+    const snapshot = SNAPSHOT.has(msg.t)
+    // Shared CPU / memory pressure: sample out the live trace stream rather than stall the event loop.
+    if (skippable && (totalBuffered > TOTAL_BUFFER_LIMIT || !budget(clients.size, false))) return
+    if (!skippable) budget(clients.size, true)
+    const data = JSON.stringify(msg) // serialize once for every client
+    for (const c of clients) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue
+      const buffered = c.ws.bufferedAmount
+      if (buffered > HARD_BUFFER) {
+        log.warn('ws', `terminating ${c.id} (${c.ip}): ${(buffered / 1048576).toFixed(0)} MB backlog`)
+        c.ws.terminate()
+        continue
+      }
+      if ((skippable || snapshot) && buffered > SOFT_BUFFER) {
+        c.dropped++
+        continue
+      }
+      sendRaw(c, data)
+    }
+  }
+
+  function flushAgents() {
+    agentTimer = null
+    const list = [...pendingAgents.values()]
+    pendingAgents.clear()
+    for (const m of list) {
+      try {
+        broadcast(m)
+      } catch (e) {
+        logThrottled('broadcast(agent)', e)
+      }
+    }
   }
 
   const emit: Emit = (msg) => {
@@ -324,22 +441,16 @@ export function createHub(opts: HubOptions): Hub {
       if (!msg || typeof msg !== 'object' || shuttingDown) return
       if (DIRECT_ONLY.has(msg.t)) return // per-connection replies are never broadcast
       if (clients.size === 0) return
-      const data = JSON.stringify(msg) // serialize once for every client
-      const skippable = NON_ESSENTIAL.has(msg.t)
-      for (const c of clients) {
-        if (c.ws.readyState !== WebSocket.OPEN) continue
-        const buffered = c.ws.bufferedAmount
-        if (buffered > HARD_BUFFER) {
-          log.warn('ws', `terminating ${c.id} (${c.ip}): ${(buffered / 1048576).toFixed(0)} MB backlog`)
-          c.ws.terminate()
-          continue
+      if (msg.t === 'agent') {
+        // An agent emits several snapshots per state change: send only the latest per window.
+        pendingAgents.set(msg.agent.id, msg)
+        if (!agentTimer) {
+          agentTimer = setTimeout(flushAgents, AGENT_COALESCE_MS)
+          agentTimer.unref?.()
         }
-        if (skippable && buffered > SOFT_BUFFER) {
-          c.dropped++
-          continue
-        }
-        sendRaw(c, data)
+        return
       }
+      broadcast(msg)
     } catch (e) {
       logThrottled(`broadcast(${(msg as { t?: string })?.t})`, e)
     }
@@ -370,21 +481,35 @@ export function createHub(opts: HubOptions): Hub {
       ws,
       ip,
       alive: true,
-      conn: { id, send: (msg) => sendTo(client, msg) },
+      conn: {
+        id,
+        ip,
+        send: (msg) => sendTo(client, msg),
+        // Under server-wide buffer pressure every socket reports as backed up, so no jobs are issued.
+        buffered: () => (totalBuffered > TOTAL_BUFFER_LIMIT ? Number.MAX_SAFE_INTEGER : ws.bufferedAmount),
+        close: (code, reason) => {
+          try {
+            ws.close(code, reason)
+          } catch {
+            ws.terminate()
+          }
+        },
+      },
       tokens: MSG_BURST,
       refillAt: Date.now(),
       dropped: 0,
       connectedAt: Date.now(),
+      overSoftSince: 0,
     }
     clients.add(client)
     perIp.set(ip, (perIp.get(ip) ?? 0) + 1)
 
     ws.on('error', (e) => logThrottled('ws.client', e))
+    // Liveness is proven only by answering pings: a client that writes but never reads still gets reaped.
     ws.on('pong', () => {
       client.alive = true
     })
     ws.on('message', (data, isBinary) => {
-      client.alive = true
       if (isBinary) return
       if (!takeToken(client)) {
         // A client hammering far beyond the sustained rate is cut off.
@@ -425,18 +550,40 @@ export function createHub(opts: HubOptions): Hub {
       }
     })
 
-    sendTo(client, buildHello())
+    sendRaw(client, helloJson())
   }
 
   // ── http ──
 
   function clientIp(req: http.IncomingMessage): string {
-    if (opts.trustProxy) {
+    const peer = (req.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/i, '')
+    if (trustHops > 0 && (trustedProxies.size ? trustedProxies.has(peer) : isLoopbackAddr(peer))) {
+      // Each proxy APPENDS the address it saw, so only the rightmost N entries are trustworthy;
+      // anything further left is whatever the client chose to send.
       const xff = req.headers['x-forwarded-for']
-      const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim()
-      if (first) return first
+      const list = (Array.isArray(xff) ? xff.join(',') : (xff ?? '')).split(',').map((s) => s.trim()).filter(Boolean)
+      const pick = list[list.length - trustHops]
+      if (pick && isIP(pick.replace(/^\[|\]$/g, ''))) return ipKey(pick)
     }
-    return (req.socket.remoteAddress ?? 'unknown').replace(/^::ffff:/, '')
+    return ipKey(peer)
+  }
+
+  /** Same-host, localhost, or explicitly configured origin. */
+  function originAllowed(origin: string, hostHeader: string | undefined): boolean {
+    const o = origin.trim().replace(/\/$/, '')
+    if (LOCAL_ORIGIN.test(o) || corsExtra.has(o)) return true
+    try {
+      return !!hostHeader && new URL(o).host.toLowerCase() === hostHeader.toLowerCase()
+    } catch {
+      return false
+    }
+  }
+
+  /** Bound to loopback: refuse foreign Host headers (DNS rebinding). */
+  function hostAllowed(req: http.IncomingMessage): boolean {
+    if (!loopbackOnly) return true
+    const h = req.headers.host
+    return !h || LOCAL_HOST_HEADER.test(h)
   }
 
   function applyCors(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -451,6 +598,18 @@ export function createHub(opts: HubOptions): Hub {
     }
   }
 
+  function limit(lim: ReturnType<typeof createLimiter>, req: http.IncomingMessage, what: string) {
+    const wait = lim.take(clientIp(req))
+    if (wait > 0) throw new HttpError(429, `too many ${what} requests — slow down`, { 'Retry-After': String(Math.ceil(wait / 1000)) })
+  }
+
+  function requireJson(req: http.IncomingMessage) {
+    // A cross-site form / no-cors fetch can only send text/plain, urlencoded or multipart
+    // without a CORS preflight; insisting on JSON forces the preflight we refuse.
+    const ct = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+    if (ct !== 'application/json') throw new HttpError(415, 'Content-Type must be application/json')
+  }
+
   function sendJson(req: http.IncomingMessage, res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
     let data: string
     try {
@@ -459,6 +618,10 @@ export function createHub(opts: HubOptions): Hub {
       status = 500
       data = '{"error":"serialization failed"}'
     }
+    sendJsonText(req, res, status, data, headers)
+  }
+
+  function sendJsonText(req: http.IncomingMessage, res: http.ServerResponse, status: number, data: string, headers: Record<string, string> = {}) {
     const base: Record<string, string | number> = {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -546,7 +709,8 @@ export function createHub(opts: HubOptions): Hub {
 
     if (p === '/api/hello') {
       allow(['GET', 'HEAD'])
-      return sendJson(req, res, 200, buildHello())
+      limit(helloLimit, req, 'hello')
+      return sendJsonText(req, res, 200, helloJson())
     }
 
     if (p === '/api/health') {
@@ -566,6 +730,7 @@ export function createHub(opts: HubOptions): Hub {
 
     if (p === '/api/stats') {
       allow(['GET', 'HEAD'])
+      limit(statsLimit, req, 'stats')
       return sendJson(req, res, 200, { stats: buildStats(), sectors: buildSectors() })
     }
 
@@ -581,6 +746,7 @@ export function createHub(opts: HubOptions): Hub {
     if (p === '/api/pages') {
       allow(['GET', 'HEAD'])
       const m = requireModules()
+      limit(pagesLimit, req, 'page search')
       const sRaw = url.searchParams.get('sector')
       let sector: number | null = null
       if (sRaw !== null && sRaw !== '') {
@@ -595,6 +761,7 @@ export function createHub(opts: HubOptions): Hub {
 
     if (p === '/api/generate') {
       allow(['POST'])
+      requireJson(req)
       const m = requireModules()
       const body = (await readJsonBody(req)) as { prompt?: unknown; n?: unknown; temperature?: unknown }
       if (!body || typeof body !== 'object') throw new HttpError(400, 'expected a JSON object')
@@ -629,6 +796,7 @@ export function createHub(opts: HubOptions): Hub {
 
     if (p === '/api/spawn') {
       allow(['POST'])
+      requireJson(req)
       const m = requireModules()
       const body = (await readJsonBody(req)) as { name?: unknown; owner?: unknown; sector?: unknown }
       if (!body || typeof body !== 'object') throw new HttpError(400, 'expected a JSON object')
@@ -643,14 +811,30 @@ export function createHub(opts: HubOptions): Hub {
       } else if (body.owner !== undefined && body.owner !== null) {
         throw new HttpError(400, 'owner must be a string or null')
       }
-      const wait = spawnLimit.take(clientIp(req))
-      if (wait > 0) throw new HttpError(429, `one spawn per 10 s — retry in ${Math.ceil(wait / 1000)} s`, { 'Retry-After': String(Math.ceil(wait / 1000)) })
+      const ip = clientIp(req)
+      const retry = (ms: number) => ({ 'Retry-After': String(Math.ceil(ms / 1000)) })
+      const wait = spawnLimit.check(ip)
+      if (wait > 0) throw new HttpError(429, `one spawn per 10 s — retry in ${Math.ceil(wait / 1000)} s`, retry(wait))
+      const waitLive = spawnLiveLimit.check(ip)
+      if (waitLive > 0) {
+        throw new HttpError(429, `at most ${SPAWNS_PER_IP_LIVE} live spawned agents per address (they retire after ${Math.round(SPAWN_TTL_MS / 3_600_000)} h) — retry in ${Math.ceil(waitLive / 60_000)} min`, retry(waitLive))
+      }
+      const waitGlobal = spawnGlobalLimit.check('*')
+      if (waitGlobal > 0) throw new HttpError(429, `the spawn budget for this hour is used up — retry in ${Math.ceil(waitGlobal / 60_000)} min`, retry(waitGlobal))
       let agent
       try {
         agent = m.crawler.spawn(name, owner, sector)
       } catch (e) {
-        throw new HttpError(400, ((e as Error)?.message || 'spawn failed').slice(0, 200))
+        const code = (e as { code?: unknown })?.code
+        const msg = ((e as Error)?.message || 'spawn failed').slice(0, 200)
+        if (code === 'name-taken') throw new HttpError(409, msg)
+        if (code === 'cap') throw new HttpError(429, msg, { 'Retry-After': '600' })
+        throw new HttpError(400, msg)
       }
+      // Budgets are charged only for spawns that happened.
+      spawnLimit.take(ip)
+      spawnLiveLimit.take(ip)
+      spawnGlobalLimit.take('*')
       log.info('spawn', `${name} → arm ${SECTORS[sector]?.roman ?? sector}${owner ? ` (owner ${owner.slice(0, 12)})` : ''}`)
       return sendJson(req, res, 200, agent)
     }
@@ -770,8 +954,15 @@ export function createHub(opts: HubOptions): Hub {
         url = new URL('http://localhost/')
       }
       try {
+        if (!hostAllowed(req)) throw new HttpError(421, 'unexpected Host header')
         applyCors(req, res)
-        if (url.pathname === '/api' || url.pathname.startsWith('/api/')) await handleApi(req, res, url)
+        const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/')
+        // A foreign page must not drive the API from a visitor's browser (CSRF / DNS rebinding);
+        // same-host, localhost and configured origins are fine, a missing Origin (curl, CLI) too.
+        if (isApi && req.method !== 'OPTIONS' && req.headers.origin && !originAllowed(req.headers.origin, req.headers.host)) {
+          throw new HttpError(403, 'origin not allowed')
+        }
+        if (isApi) await handleApi(req, res, url)
         else if (url.pathname === '/ws') throw new HttpError(426, 'websocket upgrade required', { Upgrade: 'websocket' })
         else await serveStatic(req, res, url)
       } catch (e) {
@@ -815,8 +1006,13 @@ export function createHub(opts: HubOptions): Hub {
     }
     if (pathname !== '/ws') return reject(404, 'Not Found')
     if (shuttingDown) return reject(503, 'Service Unavailable')
+    if (!hostAllowed(req)) return reject(421, 'Misdirected Request')
+    // WebSockets are not covered by CORS: check Origin here (no Origin = Node CLI neuron, allowed).
+    const origin = req.headers.origin
+    if (origin && !originAllowed(origin, req.headers.host)) return reject(403, 'Forbidden')
     const ip = clientIp(req)
     if (clients.size >= MAX_CLIENTS || (perIp.get(ip) ?? 0) >= MAX_CLIENTS_PER_IP) return reject(503, 'Service Unavailable')
+    if (wsConnectLimit.take(ip) > 0) return reject(429, 'Too Many Requests')
     try {
       wss.handleUpgrade(req, socket, head, (ws) => {
         try {
@@ -835,6 +1031,20 @@ export function createHub(opts: HubOptions): Hub {
   function startTimers() {
     if (statsTimer) return
     statsTimer = setInterval(() => {
+      // Slow-client accounting: total backlog (shared pressure) and per-client time above SOFT_BUFFER.
+      const now = Date.now()
+      let total = 0
+      for (const c of clients) {
+        const b = c.ws.bufferedAmount
+        total += b
+        if (b <= SOFT_BUFFER) c.overSoftSince = 0
+        else if (!c.overSoftSince) c.overSoftSince = now
+        else if (now - c.overSoftSince > SLOW_CLIENT_MS) {
+          log.warn('ws', `terminating ${c.id} (${c.ip}): ${(b / 1048576).toFixed(1)} MB backlog for over ${SLOW_CLIENT_MS / 1000} s`)
+          c.ws.terminate()
+        }
+      }
+      totalBuffered = total
       if (clients.size === 0) return
       emit({ t: 'stats', stats: buildStats(), sectors: buildSectors() })
     }, STATS_MS)
@@ -869,6 +1079,8 @@ export function createHub(opts: HubOptions): Hub {
         }
         const onListening = () => {
           server.off('error', onError)
+          // Bound to loopback only: Host headers are checked against local names (DNS rebinding).
+          loopbackOnly = !!host && /^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|::1|\[::1\])$/i.test(host)
           server.on('error', (e) => log.error('http', e))
           startTimers()
           const addr = server.address()
@@ -885,8 +1097,10 @@ export function createHub(opts: HubOptions): Hub {
       shuttingDown = true
       if (statsTimer) clearInterval(statsTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
-      spawnLimit.stop()
-      generateLimit.stop()
+      if (agentTimer) clearTimeout(agentTimer)
+      agentTimer = null
+      pendingAgents.clear()
+      for (const l of limiters) l.stop()
       for (const c of clients) {
         try {
           c.ws.close(1001, 'server shutting down')

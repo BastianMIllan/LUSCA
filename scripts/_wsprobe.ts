@@ -1,6 +1,6 @@
 // End-to-end probe for a running LUSCA server.
 //
-//   npx tsx scripts/_wsprobe.ts [ws://127.0.0.1:8787/ws] [--watch=8] [--loss=90] [--gflops=2000]
+//   npx tsx scripts/_wsprobe.ts [ws://127.0.0.1:8787/ws] [--watch=8] [--loss=90] [--gflops=2000] [--no-http]
 //
 // 1. connects to /ws and validates the hello greeting,
 // 2. watches the live stream for --watch seconds and counts message types,
@@ -10,12 +10,15 @@
 //    expects verified=false,
 // 5. waits up to --loss seconds for a trainer `loss` message (skipped if one
 //    already arrived),
+// 6. checks the HTTP hardening (JSON-only POSTs, foreign Origin / Host refused,
+//    foreign-Origin websocket refused) unless --no-http,
 // then leaves cleanly. Exits 0 when every check passed, 1 otherwise.
 
+import http from 'node:http'
 import WebSocket from 'ws'
 import { bestMatchesCPU, VEC_DIM } from '../shared/vectorize.ts'
 import { b64ToF32 } from '../shared/b64.ts'
-import { zoneFor, type ClientMsg, type Hello, type InkEvent, type ServerMsg, type SimJob } from '../shared/protocol.ts'
+import { ZONES, zoneFor, type ClientMsg, type Hello, type InkEvent, type ServerMsg, type SimJob, type Zone } from '../shared/protocol.ts'
 
 const args = process.argv.slice(2)
 const url = args.find((a) => !a.startsWith('--')) ?? 'ws://127.0.0.1:8787/ws'
@@ -27,6 +30,25 @@ const flag = (name: string, def: number) => {
 const WATCH_S = flag('watch', 8)
 const LOSS_S = flag('loss', 90)
 const GFLOPS = flag('gflops', 2000)
+const HTTP_CHECKS = !args.includes('--no-http')
+const zIdx = (z: Zone) => Math.max(0, ZONES.findIndex((x) => x.zone === z))
+/** The server caps an unmeasured neuron's INK zone at MESO. */
+const expectedZone = (): Zone => ZONES[Math.min(zIdx(zoneFor(GFLOPS)), zIdx('MESO'))]?.zone ?? 'EPI'
+
+/** Raw HTTP request (lets us set Host / Origin freely). Resolves with the status code. */
+function rawStatus(method: string, pathName: string, headers: Record<string, string>, body?: string): Promise<number> {
+  const base = new URL(url.replace(/^ws/, 'http'))
+  return new Promise((resolve) => {
+    const req = http.request({ host: base.hostname, port: base.port, path: pathName, method, headers }, (res) => {
+      res.resume()
+      resolve(res.statusCode ?? 0)
+    })
+    req.on('error', () => resolve(-1))
+    req.setTimeout(8000, () => req.destroy())
+    if (body) req.write(body)
+    req.end()
+  })
+}
 
 const results: { name: string; ok: boolean; detail: string }[] = []
 function check(name: string, ok: boolean, detail = '') {
@@ -117,7 +139,7 @@ async function main() {
   const ok = await waitFor<Extract<ServerMsg, { t: 'neuron.ok' }>>((m) => m.t === 'neuron.ok', 5_000)
   check('neuron.ok', !!ok, ok ? `id ${ok.neuron.id.slice(0, 8)} zone ${ok.neuron.zone}` : 'timeout')
   if (!ok) return finish(ws)
-  check('zone re-derived by server', ok.neuron.zone === zoneFor(GFLOPS), `claimed HADAL at ${GFLOPS} GFLOPS → ${ok.neuron.zone}`)
+  check('zone re-derived by server (MESO cap until measured)', ok.neuron.zone === expectedZone(), `claimed HADAL at ${GFLOPS} GFLOPS → ${ok.neuron.zone}`)
   const myId = ok.neuron.id
 
   async function getJob(): Promise<SimJob | null> {
@@ -132,6 +154,7 @@ async function main() {
   if (!job1) return finish(ws)
   const a = b64ToF32(job1.a)
   const b = b64ToF32(job1.b)
+  check('job sized from EPI (ramp), not from the claim', job1.rows <= 16 && job1.cols <= 512, `${job1.rows}×${job1.cols}`)
   check('job shape', job1.dim === VEC_DIM && a.length === job1.rows * job1.dim && b.length === job1.cols * job1.dim && job1.rowIds.length === job1.rows && job1.colIds.length === job1.cols)
   const t0 = performance.now()
   const ref = bestMatchesCPU(a, b, job1.rows, job1.cols, job1.dim)
@@ -167,6 +190,22 @@ async function main() {
   const ll = lastLoss as Extract<ServerMsg, { t: 'loss' }> | null
   check('trainer loss stream', !!ll, ll ? `step ${ll.point.step} · loss ${ll.point.loss.toFixed(3)} · val ${ll.point.val?.toFixed(3) ?? '—'} · ${ll.model.corpusChars} corpus chars · ${ll.model.stepsPerSec} steps/s` : 'no loss message')
   if (samples) console.log(`      ${samples} sample message(s) seen`)
+
+  // ── HTTP hardening ──
+  if (HTTP_CHECKS) {
+    const json = JSON.stringify({ prompt: 'rollup', n: 5 })
+    check('POST without application/json → 415', (await rawStatus('POST', '/api/generate', { 'Content-Type': 'text/plain' }, json)) === 415)
+    check('POST from a foreign Origin → 403', (await rawStatus('POST', '/api/generate', { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, json)) === 403)
+    const hostStatus = await rawStatus('GET', '/api/health', { Host: 'rebind.attacker.example' })
+    check('foreign Host header refused on a loopback bind', hostStatus === 421, `status ${hostStatus}`)
+    const evil = await new Promise<string>((resolve) => {
+      const s = new WebSocket(url, { headers: { Origin: 'https://evil.example' } })
+      s.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)))
+      s.on('error', () => resolve('error'))
+      s.on('open', () => (s.close(), resolve('open')))
+    })
+    check('websocket from a foreign Origin refused', evil === '403', evil)
+  }
 
   send({ t: 'neuron.leave' })
   await sleep(300)

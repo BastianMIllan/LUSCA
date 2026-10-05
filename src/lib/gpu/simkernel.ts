@@ -15,7 +15,8 @@
 //
 // Numerics: the GPU sums in f32 (vec4 lanes, fma); the CPU reference sums f32
 // products in f64. Measured |Δsim| ≈ 6e-8 for dim-256 unit vectors — far inside
-// the 1e-4 tolerance. Bit-identical columns give bit-identical GPU sums, so
+// the server's 2e-3 tolerance (SIM_TOLERANCE in server/neurons/coordinator.ts).
+// Bit-identical columns give bit-identical GPU sums, so
 // exact-duplicate ties resolve like the CPU. The only way the argmax can differ
 // from the CPU is a near-tie (top-2 gap below f32 resolution, ~1e-7): rows whose
 // GPU top-2 gap is < NEAR_TIE_EPS are re-scored on the CPU with bestMatchesCPU,

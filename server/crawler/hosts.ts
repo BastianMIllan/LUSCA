@@ -1,10 +1,12 @@
 // Per-host politeness state: one in-flight request per host, a minimum interval
-// of max(2000 ms, Crawl-delay) between requests (measured from the end of the
-// previous request), and timed backoff after errors / robots failures.
+// of max(2000 ms, Crawl-delay ≤ 60 s) between requests (measured from the end of
+// the previous request), and timed backoff after errors / robots failures.
 
 export const MIN_HOST_INTERVAL_MS = 2000
 export const ERROR_BACKOFF_MS = 5 * 60_000
 export const ERRORS_BEFORE_BACKOFF = 3
+/** Crawl-delay is honoured up to this (robots.ts treats > 1 h as disallow-all). */
+export const MAX_CRAWL_DELAY_MS = 60_000
 
 export interface HostState {
   host: string
@@ -77,7 +79,7 @@ export class HostTable {
 
   setCrawlDelay(host: string, ms: number): void {
     const s = this.get(host)
-    s.crawlDelayMs = Number.isFinite(ms) && ms > 0 ? ms : 0
+    s.crawlDelayMs = Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_CRAWL_DELAY_MS) : 0
   }
 
   recordSuccess(host: string): void {
