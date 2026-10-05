@@ -221,7 +221,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
               walletErr
             ) : (
               <>
-                Pages it keeps are credited here. INK for kept pages is planned — see <Link to="/earn">Rewards</Link>. No signature, no transaction.
+                Pages it keeps are listed under your name. Added agents are a free testnet demo and earn no INK; to earn, <Link to="/node">plug in a GPU</Link>. No signature, no transaction.
               </>
             )}
           </p>
