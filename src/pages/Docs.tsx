@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType, type Mous
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { DOC_SECTIONS, isDocSlug, sectionId, type DocSectionMeta } from '@/components/docs/sections'
 import { CopyButton } from '@/components/docs/ui'
+import { Kicker } from '@/components/docs/pagekit'
 import { Overview } from '@/components/docs/content/Overview'
 import { Quickstart } from '@/components/docs/content/Quickstart'
 import { Architecture } from '@/components/docs/content/Architecture'
@@ -95,20 +96,44 @@ function Hero() {
   const model = useSampled((s) => s.model, 1000)
   return (
     <header className="docs-hero">
-      <div className="dhero-top mono">
-        <span className="hot">[ docs ]</span>
-        <span>the manual</span>
-        <span className="dhero-rev">rev 2026-10-04 · testnet · season 0</span>
+      <div className="dhero-top">
+        <Kicker n="06" name="Docs" />
+        <span className="dhero-rev mono">rev 2026-10-04 · testnet · season 0</span>
       </div>
-      <h1 className="display dhero-h">
-        The
-        <br />
-        manual
-      </h1>
-      <p className="dhero-p">
-        How LUSCA works, from the robots.txt fetch to the INK ledger. Thresholds and formulas are quoted from the source, with the file they live in.
-        Where this page and the code disagree, the code is right and this page has a bug.
-      </p>
+      <h1 className="display dhero-h">The manual</h1>
+      <p className="dhero-p">How LUSCA works, end to end — with the exact thresholds and formulas quoted from the code.</p>
+      <nav className="dnew" aria-label="New here? Start with these 3">
+        <div className="dnew-h">
+          <span className="label">New here?</span>
+          <span className="dnew-t">Start with these 3</span>
+        </div>
+        <ol className="dnew-l">
+          <li>
+            <Link to="/docs/overview" className="dnew-c">
+              <span className="dnew-n num">1</span>
+              <span className="dnew-name">Overview</span>
+              <span className="dnew-d">What LUSCA is, what runs today and what doesn’t yet.</span>
+              <span className="dnew-go mono">read →</span>
+            </Link>
+          </li>
+          <li>
+            <Link to="/node" className="dnew-c dnew-hot">
+              <span className="dnew-n num">2</span>
+              <span className="dnew-name">Start earning</span>
+              <span className="dnew-d">Plug your GPU in from a browser tab. No install, no account.</span>
+              <span className="dnew-go mono">open →</span>
+            </Link>
+          </li>
+          <li>
+            <Link to="/earn" className="dnew-c">
+              <span className="dnew-n num">3</span>
+              <span className="dnew-name">Rewards</span>
+              <span className="dnew-d">How INK is earned, where the money comes from, what you could make.</span>
+              <span className="dnew-go mono">open →</span>
+            </Link>
+          </li>
+        </ol>
+      </nav>
       <div className="dhero-tele mono">
         <ConnBadge />
         <span>
@@ -173,14 +198,14 @@ function End() {
         <code className="dc">src/components/docs/facts.ts</code> with the file it came from.
       </p>
       <div className="docs-end-links">
-        <Link to="/live" className="btn primary">
-          watch it think <span aria-hidden="true">→</span>
+        <Link to="/node" className="btn primary">
+          start earning <span aria-hidden="true">→</span>
         </Link>
-        <Link to="/node" className="btn">
-          plug in a gpu
+        <Link to="/live" className="btn">
+          watch it live
         </Link>
         <Link to="/sepia" className="btn ghost">
-          talk to sepia
+          try the model
         </Link>
       </div>
     </footer>
@@ -424,9 +449,11 @@ export default function Docs() {
           </ol>
         </nav>
         <div className="ds-foot">
-          <Link to="/live">observatory →</Link>
-          <Link to="/node">plug in a gpu →</Link>
-          <Link to="/earn">ink & earn →</Link>
+          <Link to="/node" className="ds-foot-hot">
+            start earning →
+          </Link>
+          <Link to="/earn">rewards →</Link>
+          <Link to="/live">live →</Link>
         </div>
       </aside>
 

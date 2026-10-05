@@ -3,6 +3,7 @@ import { useNeuron } from '@/lib/gpu'
 import { useNow, useSampled } from '@/lib/hooks'
 import { fmtAgo, fmtGflops, fmtInt } from '@/lib/format'
 import { shortAddr } from '@/lib/wallet'
+import { SecHead } from './Stage'
 import { fmtG, fmtInk, shortId } from './util'
 
 interface Row extends NeuronInfo {
@@ -52,7 +53,7 @@ export function NetworkPanel() {
 
   const labelOf = (id: string) => {
     const n = neurons.find((x) => x.id === id)
-    return n ? n.label : `neuron ${shortId(id)}`
+    return n ? n.label : `gpu ${shortId(id)}`
   }
 
   // Feed: server INK events when live; this tab's self-verified jobs otherwise.
@@ -67,23 +68,16 @@ export function NetworkPanel() {
           who: 'you',
           ink: h.ink,
           ok: h.verified,
-          reason: h.local ? `self-check ${h.verified ? 'passed' : 'failed'} · ${fmtG(h.gflopsEff)} eff. GFLOPS` : 'awaiting coordinator',
+          reason: h.local ? `self-check ${h.verified ? 'passed' : 'failed'} · ${fmtG(h.gflopsEff)} eff. GFLOPS` : 'waiting for the server',
           local: h.local,
         }))
 
   return (
     <section id="network" className="nd-sec" aria-labelledby="net-h">
-      <header className="sec-head">
-        <p className="sec-k mono">
-          <span className="sec-i">05 /</span> every GPU plugged into the creature, ranked by verified INK
-        </p>
-        <h2 id="net-h" className="display">
-          Network neurons
-        </h2>
-      </header>
+      <SecHead id="net-h" kicker="network" title="Who’s connected" sub="Every GPU connected to LUSCA right now, ranked by INK earned." />
       <div className="net-sum">
         <div className="ns">
-          <div className="label">neurons</div>
+          <div className="label">gpus online</div>
           <div className="ns-v num">{live ? fmtInt(stats.neurons) : '—'}</div>
         </div>
         <div className="ns">
@@ -101,8 +95,8 @@ export function NetworkPanel() {
       </div>
       {!live && (
         <p className="nd-note mono net-note" role="note">
-          coordinator offline ({conn === 'replay' ? 'replaying a recorded crawl' : conn === 'offline' ? 'synthetic feed' : 'linking'}) — the network
-          leaderboard and ledgered INK need the live server. Only this tab’s own neuron is shown, marked local.
+          the LUSCA server is offline ({conn === 'replay' ? 'replay mode' : conn === 'offline' ? 'demo feed' : 'connecting'}). the leaderboard needs the
+          live server, so only your own GPU is shown, marked local.
         </p>
       )}
       <div className="nd-grid net-grid">
@@ -113,13 +107,13 @@ export function NetworkPanel() {
             </span>
             <span className="nd-meta">{rows.length} shown</span>
           </div>
-          <div className="lb-wrap" tabIndex={0} role="region" aria-label="Neuron leaderboard">
+          <div className="lb-wrap" tabIndex={0} role="region" aria-label="GPU leaderboard">
             <table className="lb">
               <thead>
                 <tr>
                   <th scope="col">#</th>
-                  <th scope="col">neuron</th>
-                  <th scope="col">zone</th>
+                  <th scope="col">gpu</th>
+                  <th scope="col">tier</th>
                   <th scope="col" className="r">
                     gflops
                   </th>
@@ -138,7 +132,7 @@ export function NetworkPanel() {
                 {rows.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="lb-empty">
-                      {live ? 'no neurons connected yet — be the first: start a dive above.' : 'start a dive above to put your own neuron on the board.'}
+                      {live ? 'no GPUs connected yet. press start earning to be the first.' : 'press start earning to put your GPU on the board.'}
                     </td>
                   </tr>
                 ) : (
@@ -169,8 +163,8 @@ export function NetworkPanel() {
                   <tr className="lb-fill">
                     <td colSpan={7}>
                       {live
-                        ? `${rows.length} neuron${rows.length === 1 ? '' : 's'} online — the board fills as more GPUs join`
-                        : 'other neurons appear here when the coordinator is live'}
+                        ? `${rows.length} gpu${rows.length === 1 ? '' : 's'} online · the board fills as more join`
+                        : 'other GPUs appear here when the server is live'}
                     </td>
                   </tr>
                 )}
@@ -182,11 +176,11 @@ export function NetworkPanel() {
         <div className="nd-cell net-feed">
           <div className="panel-head">
             <span>
-              <span className="hot">B</span>&nbsp;&nbsp;<b>Ink events</b>
+              <span className="hot">B</span>&nbsp;&nbsp;<b>Latest jobs</b>
             </span>
-            <span className="nd-meta">{live ? 'ledger · newest first' : 'this tab · unverified'}</span>
+            <span className="nd-meta">{live ? 'INK paid · newest first' : 'this tab · estimates'}</span>
           </div>
-          <ol className="ink-feed mono" aria-label="Recent INK events">
+          <ol className="ink-feed mono" aria-label="Latest jobs and the INK they paid">
             {feed.length === 0 ? (
               <li className="ink-empty dimmer">{live ? 'waiting for the first verified job on the network.' : 'no jobs from this tab yet.'}</li>
             ) : (

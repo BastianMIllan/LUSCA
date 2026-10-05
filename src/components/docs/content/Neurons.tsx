@@ -38,7 +38,7 @@ export function Neurons() {
   return (
     <>
       <p className="dlead">
-        A neuron is a GPU — or a CPU, slowly — attached to the coordinator over the same WebSocket the observatory uses. It does one kind of work today:
+        A neuron is a GPU — or a CPU, slowly — attached to the coordinator over the same WebSocket the Live page uses. It does one kind of work today:
         blocks of cosine similarity for semantic dedupe. The work is cheap to check, which is why it was chosen.
       </p>
 
@@ -106,8 +106,9 @@ export function Neurons() {
       </p>
       <Callout kind="note" title="what depth buys you">
         Two things scale with depth, both enforced by the coordinator: the job size (4× FLOPs per zone) and the INK bonus per verified GFLOP
-        (<C>1 + 0.15 · zone</C>, the “ink bonus” column). The zone used for the bonus is capped by the throughput the coordinator measures from your
-        job round-trips, so claiming a deeper zone than your hardware can sustain does not pay.
+        (<C>1 + 0.15 · zone</C>, the “ink bonus” column). Jobs start small and grow with every verified job. A benchmark deeper than MESO is paid
+        the MESO bonus until your neuron proves GPU-class speed: at least two large jobs (≥ 0.25 GFLOP) answered at ≥ 3 GFLOPS end to end, which a
+        browser GPU clears easily and the JavaScript CPU path does not. So claiming a GPU you do not have does not pay.
       </Callout>
 
       <H3 id="neurons-verify" n="8.3">

@@ -9,9 +9,9 @@ export function PagesSwallowed({ pages, name }: { pages: PageRecord[]; name: str
   if (pages.length === 0) {
     return (
       <div className="pg-empty">
-        <span className="label">nothing swallowed yet</span>
+        <span className="label">no pages kept yet</span>
         <p className="dim">
-          Pages {name} keeps show up here the moment they clear taste and dedupe — title, host, tokens and the lexicon terms that made it relevant.
+          Pages {name} keeps show up here the moment they pass the taste score and duplicate check — with title, website, size and the crypto terms that made them relevant.
         </p>
       </div>
     )

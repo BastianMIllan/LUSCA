@@ -1,5 +1,4 @@
 // ROADMAP — SEPIA-0 → SEPIA-1 → SEPIA-2, with honest status tags.
-import { Link } from 'react-router-dom'
 import { ZONES } from '@shared/protocol'
 import { useSampled } from '@/lib/hooks'
 import { fmtCompact, fmtInt } from '@/lib/format'
@@ -21,7 +20,7 @@ export function Roadmap() {
       line: 'char-MLP · trains as it reads',
       rows: [
         ['params', model.params ? fmtInt(model.params) : '~187k'],
-        ['data', 'every page the arms accept'],
+        ['data', 'every page the agents keep'],
         ['compute', 'CPU · one worker on the coordinator'],
         ['state', model.step ? `step ${fmtInt(model.step)} · loss ${fmtLoss(model.loss, 2)}` : 'waiting for corpus'],
       ],
@@ -88,9 +87,6 @@ export function Roadmap() {
       </ol>
       <div className="rm-foot">
         <p className="mono">no dates. each stage ships when the previous one's loss curve says it should. INK is testnet points, not a stake in any model.</p>
-        <Link to="/node" className="btn">
-          plug in a GPU <span aria-hidden="true">→</span>
-        </Link>
       </div>
     </div>
   )

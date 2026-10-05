@@ -23,7 +23,7 @@ const Row = memo(function Row({ a, score, fresh, onOpen }: { a: AgentInfo; score
     <tr className={`ag-tr ${fresh ? 'ag-tr-new' : ''} ${a.origin === 'spawned' ? 'ag-tr-sp' : ''}`} onClick={() => onOpen(a.id)}>
       <td className="c-code">
         <StateDot state={a.state} />
-        <Link to={`/agents/${a.id}`} className="ag-code num" onClick={(e) => e.stopPropagation()} aria-label={`${a.code} ${a.name} — open dossier`}>
+        <Link to={`/agents/${a.id}`} className="ag-code num" onClick={(e) => e.stopPropagation()} aria-label={`${a.code} ${a.name} — open its full history`}>
           {a.code}
         </Link>
       </td>
@@ -38,16 +38,16 @@ const Row = memo(function Row({ a, score, fresh, onOpen }: { a: AgentInfo; score
       <td className="c-host" title={a.url ?? undefined}>
         {cleanHost(a.host)}
       </td>
-      <td className="c-num c-pages num" data-k="pg">
+      <td className="c-num c-pages num" data-k="kept">
         {fmtInt(a.pages)}
       </td>
       <td className="c-num c-tokens num" data-k="tok">
         {fmtCompact(a.tokens)}
       </td>
-      <td className="c-num c-rej num" data-k="rej">
+      <td className="c-num c-rej num" data-k="drop">
         {fmtInt(a.rejected)}
       </td>
-      <td className="c-num c-acc num" data-k="acc">
+      <td className="c-num c-acc num" data-k="kept %">
         {acc === null ? '—' : `${Math.round(acc * 100)}%`}
       </td>
       <td className="c-taste">
@@ -60,7 +60,7 @@ const Row = memo(function Row({ a, score, fresh, onOpen }: { a: AgentInfo; score
             <span className="tag hot">SPAWNED</span> <span className="ag-owner">{a.owner && a.owner.length > 14 ? shortAddr(a.owner) : (a.owner ?? 'anon')}</span>
           </>
         ) : (
-          <span className="tag">GENESIS</span>
+          <span className="tag">BUILT-IN</span>
         )}
       </td>
     </tr>
@@ -71,13 +71,13 @@ const COLS: { key: SortKey | null; label: string; cls: string; title?: string }[
   { key: 'code', label: 'Code', cls: 'c-code' },
   { key: 'name', label: 'Name', cls: 'c-name' },
   { key: null, label: 'Arm', cls: 'c-arm' },
-  { key: 'state', label: 'State · t', cls: 'c-state', title: 'current pipeline stage and seconds spent in it' },
-  { key: 'host', label: 'Host', cls: 'c-host' },
-  { key: 'pages', label: 'Pages', cls: 'c-num c-pages', title: 'pages accepted into the dataset' },
-  { key: 'tokens', label: 'Tokens', cls: 'c-num c-tokens' },
-  { key: 'rejected', label: 'Rej', cls: 'c-num c-rej', title: 'pages tasted and dropped' },
-  { key: 'accept', label: 'Acc', cls: 'c-num c-acc', title: 'accept rate: pages / (pages + rejected)' },
-  { key: 'taste', label: 'Last taste', cls: 'c-taste', title: `last relevance score · accept ≥ ${TASTE_MIN}` },
+  { key: 'state', label: 'Doing now', cls: 'c-state', title: 'current step and seconds spent on it' },
+  { key: 'host', label: 'Website', cls: 'c-host' },
+  { key: 'pages', label: 'Kept', cls: 'c-num c-pages', title: 'pages kept for the dataset' },
+  { key: 'tokens', label: 'Tokens', cls: 'c-num c-tokens', title: 'amount of text kept, in tokens' },
+  { key: 'rejected', label: 'Dropped', cls: 'c-num c-rej', title: 'pages scored and dropped' },
+  { key: 'accept', label: 'Kept %', cls: 'c-num c-acc', title: 'kept / (kept + dropped)' },
+  { key: 'taste', label: 'Taste score', cls: 'c-taste', title: `relevance of the last page, 0–1 · kept at ≥ ${TASTE_MIN}` },
   { key: 'origin', label: 'Origin', cls: 'c-origin' },
 ]
 

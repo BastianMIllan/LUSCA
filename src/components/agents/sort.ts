@@ -9,8 +9,8 @@ export interface SortSpec {
 }
 
 export const SORT_LABEL: Record<SortKey, string> = {
-  code: 'code', name: 'name', state: 'state', host: 'host', pages: 'pages', tokens: 'tokens',
-  rejected: 'rejected', accept: 'accept %', taste: 'taste', origin: 'origin',
+  code: 'code', name: 'name', state: 'doing now', host: 'website', pages: 'kept', tokens: 'tokens',
+  rejected: 'dropped', accept: 'kept %', taste: 'taste score', origin: 'origin',
 }
 
 /** Numeric columns sort high→low on first click. */

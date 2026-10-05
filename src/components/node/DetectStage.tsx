@@ -20,26 +20,26 @@ const BROWSER: Record<string, string> = {
 }
 
 function verdict(d: GpuDetect | null): { tone: 'ok' | 'warn' | 'no' | 'idle'; head: string; body: string } {
-  if (!d) return { tone: 'idle', head: 'Awaiting probe', body: 'Nothing is sent anywhere. The probe asks this browser for its best GPU adapter and reads what it reports.' }
+  if (!d) return { tone: 'idle', head: 'Not checked yet', body: 'Press Detect GPU here, or Start earning at the top of the page.' }
   if (!d.supported) {
     return {
       tone: 'no',
       head: 'No WebGPU',
-      body: `${d.reason ?? 'This browser does not expose WebGPU.'} You can still dive on the CPU fallback: ${d.cpu.label}, JavaScript on one thread — expect EPI.`,
+      body: `${d.reason ?? 'This browser does not expose WebGPU.'} You can still earn on the CPU path (${d.cpu.label}): slower, EPI tier.`,
     }
   }
   if (d.isFallback) {
     return {
       tone: 'warn',
       head: 'Software adapter',
-      body: 'WebGPU is running on a CPU rasterizer (SwiftShader / WARP). It works and results are verified, but throughput will be low. Enable hardware acceleration for a real GPU.',
+      body: 'WebGPU is running in software (SwiftShader / WARP), not on your graphics card. It works, but slowly. Turn on hardware acceleration in your browser settings to use the real GPU.',
     }
   }
   const ts = d.features.includes('timestamp-query')
   return {
     tone: 'ok',
-    head: 'Ready to dive',
-    body: `${d.label} · FP32 compute available · ${ts ? 'GPU timestamps for exact timing' : 'wall-clock timing (no timestamp-query)'}. Next: measure it.`,
+    head: 'GPU ready',
+    body: `${d.label} · ${ts ? 'exact GPU timing available' : 'wall-clock timing'}. Next: the benchmark.`,
   }
 }
 
@@ -58,31 +58,31 @@ export function DetectStage({ state }: { state: StageState }) {
   }
 
   return (
-    <Stage id="detect" n="01" title="Detect" depth="EPI · 0–200 m" kicker="probe the adapter" state={state}>
+    <Stage id="detect" n="1" title="Detect your GPU" kicker="What your browser reports about your graphics card. Runs locally — nothing is sent." state={state}>
       <div className="nd-grid det-grid">
         <div className="nd-cell det-act">
           <p className="nd-lede">
-            WebGPU gives a web page direct compute access to your graphics card. First we ask the browser which adapter it would hand us and what it can
-            do.
+            WebGPU is the browser feature that lets a web page use your graphics card. This step asks your browser which card it would use and what that
+            card supports.
           </p>
           <div className="nd-actions">
-            <button type="button" className="btn primary lg" onClick={() => void onProbe()} disabled={busy} aria-busy={busy}>
-              {busy ? 'probing…' : det ? 're-probe adapter' : 'probe adapter'}
+            <button type="button" className={`btn lg ${det ? '' : 'primary'}`} onClick={() => void onProbe()} disabled={busy} aria-busy={busy}>
+              {busy ? 'detecting…' : det ? 'detect again' : 'detect GPU'}
             </button>
             {det && (
               <button type="button" className="btn lg" onClick={() => scrollToId('bench')}>
-                {det.supported ? 'next: benchmark' : 'continue on cpu'} <span aria-hidden="true">↓</span>
+                next: benchmark <span aria-hidden="true">↓</span>
               </button>
             )}
           </div>
           <div className={`verdict verdict-${v.tone}`} role="status" aria-live="polite">
-            <div className="label">verdict</div>
+            <div className="label">result</div>
             <div className="verdict-h display-cond">{v.head}</div>
             <p className="verdict-b">{v.body}</p>
           </div>
         </div>
 
-        <Cell idx="A" title="Adapter" meta={det ? (det.supported ? BROWSER[det.browser] ?? det.browser : 'unavailable') : 'not probed'} className="det-adapter">
+        <Cell idx="A" title="Graphics card" meta={det ? (det.supported ? BROWSER[det.browser] ?? det.browser : 'unavailable') : 'not checked'} className="det-adapter">
           <dl className="nd-kv">
             <div>
               <dt>vendor</dt>
@@ -138,7 +138,7 @@ export function DetectStage({ state }: { state: StageState }) {
           )}
         </Cell>
 
-        <Cell idx="C" title="Limits" meta="what a kernel may use" className="det-lim">
+        <Cell idx="C" title="Limits" meta="largest sizes a job may use" className="det-lim">
           <dl className="nd-kv nd-kv-num">
             <div>
               <dt>max buffer</dt>
@@ -167,7 +167,7 @@ export function DetectStage({ state }: { state: StageState }) {
           </dl>
         </Cell>
 
-        <Cell idx="D" title="CPU" meta="fallback path" className="det-cpu">
+        <Cell idx="D" title="CPU" meta="backup when there is no WebGPU" className="det-cpu">
           <div className="cpu-big">
             <span className="num cpu-n">{det ? det.cpu.cores : '—'}</span>
             <span className="label">logical threads</span>
@@ -178,8 +178,8 @@ export function DetectStage({ state }: { state: StageState }) {
               <dd>{det ? (det.cpu.memoryGB ? `≈ ${det.cpu.memoryGB} GB (browser-rounded)` : 'not reported') : '—'}</dd>
             </div>
             <div>
-              <dt>fallback</dt>
-              <dd>{det ? (det.supported ? 'standby' : 'active') : '—'}</dd>
+              <dt>cpu path</dt>
+              <dd>{det ? (det.supported ? 'standby' : 'in use') : '—'}</dd>
             </div>
           </dl>
         </Cell>

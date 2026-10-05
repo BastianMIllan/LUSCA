@@ -6,6 +6,7 @@ import type { AgentInfo, PageRecord, Trace } from '@shared/protocol'
 import { SECTORS } from '@shared/sectors'
 import { Creature } from '@/components/creature/Creature'
 import { Meter, Stat, StateDot, StatePill, stateTone } from '@/components/obs/parts'
+import { Terms } from '@/components/docs/pagekit'
 import { useNow, useSampled } from '@/lib/hooks'
 import type { RejectEvent } from '@/lib/store'
 import { fmtInt, shortUrl } from '@/lib/format'
@@ -84,7 +85,7 @@ function Siblings({ agent, all }: { agent: AgentInfo; all: AgentInfo[] }) {
   return (
     <nav className="dos-sibs" aria-label={`Agents on arm ${sec.roman}`}>
       <span className="label dos-sibs-l">
-        arm <span className="hot">{sec.roman}</span> · {sibs.length} sucker{sibs.length === 1 ? '' : 's'}
+        arm <span className="hot">{sec.roman}</span> · {sibs.length} agent{sibs.length === 1 ? '' : 's'}
       </span>
       <ul>
         {sibs.map((a) => (
@@ -108,18 +109,18 @@ function NotFound({ id, agents }: { id: string; agents: AgentInfo[] }) {
     <div className="ag dos-missing">
       <div className="dos-missing-in grid-bg">
         <div className="ag-idx mono">
-          <span className="hot">02</span> / agents / {id || '?'}
+          <span className="hot">[04]</span> agent / {id || '?'}
         </div>
-        <h1 className="display">No such sucker</h1>
+        <h1 className="display">No such agent</h1>
         <p className="mono dim">
           nothing with id “{id}” on any of the 8 arms ({total} agent{total === 1 ? '' : 's'} reporting). it may not exist, or this feed hasn’t met it yet.
         </p>
         <Link to="/agents" className="btn primary lg">
-          ← back to the arms
+          ← all agents
         </Link>
         {heads.length > 0 && (
           <nav className="dos-sibs dos-missing-sibs" aria-label="One agent per arm">
-            <span className="label dos-sibs-l">or start at the mantle</span>
+            <span className="label dos-sibs-l">or open one agent per arm</span>
             <ul>
               {heads.map((a) => (
                 <li key={a.id}>
@@ -254,7 +255,7 @@ export function Dossier({ idParam }: { idParam: string }) {
     if (agents.length === 0) {
       return (
         <div className="ag dos-wait">
-          <span className="label caret">surfacing — waiting for the roster</span>
+          <span className="label caret">connecting — waiting for the agent list</span>
         </div>
       )
     }
@@ -285,14 +286,14 @@ export function Dossier({ idParam }: { idParam: string }) {
     <div className="ag dos">
       <nav className="dos-nav" aria-label="Agent navigation">
         <Link to="/agents" className="dos-back">
-          <span aria-hidden="true">←</span> all arms
+          <span aria-hidden="true">←</span> all agents
         </Link>
         <span className="dos-crumb mono">
-          <span className="hot">02</span> / agents / <b>{agent.code}</b>
+          agents / <b>{agent.code}</b>
         </span>
         <span className="dos-fill" />
         <span className="dos-keys mono" aria-hidden="true">
-          ← → walk the arms
+          ← → previous / next agent
         </span>
         {prev && (
           <Link to={`/agents/${prev.id}`} className="dos-step" rel="prev" aria-label={`Previous agent ${prev.code} ${prev.name}`}>
@@ -337,7 +338,7 @@ export function Dossier({ idParam }: { idParam: string }) {
               <i className="dlg-sq dlg-dim" /> frontier
             </span>
             <span className="dlg">
-              <i className="dlg-line" /> tasting
+              <i className="dlg-line" /> scoring
             </span>
           </div>
           <dl className="dos-kv">
@@ -353,7 +354,7 @@ export function Dossier({ idParam }: { idParam: string }) {
             </div>
             <div className="kv">
               <dt>origin</dt>
-              <dd>{agent.origin}</dd>
+              <dd>{agent.origin === 'genesis' ? 'built-in' : 'spawned'}</dd>
             </div>
             <div className="kv">
               <dt>owner</dt>
@@ -370,11 +371,11 @@ export function Dossier({ idParam }: { idParam: string }) {
         <div className="dos-main">
           <header className="dos-id">
             <div className="dos-id-k label">
-              agent dossier · arm {sec.roman} {sec.name} ·{' '}
+              <span className="hot">[04]</span> agent · arm {sec.roman} {sec.name} ·{' '}
               {agent.origin === 'spawned' ? (
                 <span className="hot">spawned by {agent.owner && agent.owner.length > 14 ? shortAddr(agent.owner) : (agent.owner ?? 'anon')}</span>
               ) : (
-                'genesis'
+                'built-in'
               )}
             </div>
             <div className="dos-id-row">
@@ -385,7 +386,7 @@ export function Dossier({ idParam }: { idParam: string }) {
                   <span className="tag">
                     arm {sec.roman} · {sec.name}
                   </span>
-                  <span className={`tag ${agent.origin === 'spawned' ? 'hot' : ''}`}>{agent.origin}</span>
+                  <span className={`tag ${agent.origin === 'spawned' ? 'hot' : ''}`}>{agent.origin === 'genesis' ? 'built-in' : 'spawned'}</span>
                   <span className={`tag ${WORKING.has(agent.state) ? 'solid' : ''}`}>{WORKING.has(agent.state) ? 'working' : agent.state}</span>
                 </div>
                 <p className="dos-blurb">{sec.blurb}</p>
@@ -396,20 +397,20 @@ export function Dossier({ idParam }: { idParam: string }) {
           <Ladder agent={agent} />
 
           <div className="dos-now">
-            <span className="label">now</span>
+            <span className="label">reading now</span>
             {agent.url ? (
               <a className="dos-url mono" href={agent.url} target="_blank" rel="noreferrer noopener" title={agent.url}>
                 {shortUrl(agent.url, 96)} <span aria-hidden="true">↗</span>
               </a>
             ) : (
-              <span className="dos-url mono dim">— choosing from the frontier —</span>
+              <span className="dos-url mono dim">— picking the next link —</span>
             )}
-            <div className="dos-title">{agent.url || agent.host ? readableTitle(agent.title, agent.url, agent.host) : 'no page in hand'}</div>
+            <div className="dos-title">{agent.url || agent.host ? readableTitle(agent.title, agent.url, agent.host) : 'no page open'}</div>
             <div className="dos-taste">
-              <span className="label">last taste</span>
+              <span className="label">taste score</span>
               <span className={`num ${lastTaste !== null && lastTaste >= TASTE_MIN ? '' : 'dim'}`}>{lastTaste === null ? '—' : lastTaste.toFixed(2)}</span>
               <Meter value={lastTaste ?? 0} threshold={TASTE_MIN} segments={32} />
-              <span className="label">≥ {TASTE_MIN}</span>
+              <span className="label">kept at ≥ {TASTE_MIN}</span>
             </div>
           </div>
 
@@ -421,17 +422,19 @@ export function Dossier({ idParam }: { idParam: string }) {
           <div className="dos-stats">
             <Stat label="pages kept" value={kept} />
             <Stat label="tokens" value={tokens} compact />
-            <Stat label="rejected" value={dropped} />
+            <Stat label="dropped" value={dropped} />
             <Stat label="errors" value={agent.errors} />
-            <Stat label="accept rate" value={acc === null ? 0 : acc * 100} suffix="%" sub={acc === null ? 'no verdicts yet' : `${kept + dropped} verdict${kept + dropped === 1 ? '' : 's'}`} />
+            <Stat label="kept rate" value={acc === null ? 0 : acc * 100} suffix="%" sub={acc === null ? 'no pages judged yet' : `${kept + dropped} page${kept + dropped === 1 ? '' : 's'} judged`} />
             <div className="stat">
-              <div className="label">avg taste</div>
+              <div className="label">avg taste score</div>
               <div className={`stat-v num ${avgTaste !== null && avgTaste < TASTE_MIN ? 'dim' : ''}`}>{avgTaste === null ? '—' : avgTaste.toFixed(2)}</div>
-              <div className="stat-sub mono">{tastes.length ? `n=${tastes.length} tastings` : 'nothing tasted yet'}</div>
+              <div className="stat-sub mono">{tastes.length ? `${tastes.length} pages scored` : 'nothing scored yet'}</div>
             </div>
           </div>
         </div>
       </section>
+
+      <Terms keys={['agent', 'arm', 'taste']} />
 
       <Siblings agent={agent} all={ordered} />
 
@@ -441,15 +444,18 @@ export function Dossier({ idParam }: { idParam: string }) {
             <span id="dos-trace-h">
               <span className="hot">C</span>&nbsp;&nbsp;<b>Decision trace</b>
             </span>
-            <span className="dos-ph-meta">per page visit · newest first</span>
+            <span className="dos-ph-meta">grouped by page · newest first</span>
           </div>
+          <p className="dos-explain">
+            Every step this agent took, in order: pick a link, download the page, read it, score it, skip it if it’s a copy, then keep or drop it.
+          </p>
           <TraceTimeline traces={traces} pages={pages} rejects={rejects} note={note} nowUrl={agent.url} />
         </section>
         <div className="dos-side">
         <aside className="panel dos-pages" aria-labelledby="dos-pages-h">
           <div className="panel-head">
             <span id="dos-pages-h">
-              <span className="hot">D</span>&nbsp;&nbsp;<b>Pages swallowed</b>
+              <span className="hot">D</span>&nbsp;&nbsp;<b>Pages kept</b>
             </span>
             <span className="num">
               {pages.length} · {fmtInt(pages.reduce((n, p) => n + p.tokens, 0))} tok

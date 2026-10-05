@@ -9,12 +9,13 @@ import { HP, LN_VOCAB, MIN_CORPUS, fmtSci, lrAt } from '@/components/sepia/model
 import { useLossHistory } from '@/components/sepia/history'
 import { useSampled, useTween } from '@/lib/hooks'
 import { fmtCompact, fmtInt } from '@/lib/format'
+import { Kicker, NextStep, OnThisPage, Terms } from '@/components/docs/pagekit'
 import '@/components/obs/parts.css'
 import './sepia.css'
 
 export default function Sepia() {
   useEffect(() => {
-    document.title = 'Sepia — LUSCA'
+    document.title = 'Model — LUSCA'
   }, [])
 
   const model = useSampled((s) => s.model, 300)
@@ -45,9 +46,7 @@ export default function Sepia() {
       <header className="sp-hero">
         <HeroCurve />
         <div className="sp-hero-bar mono">
-          <span>
-            <span className="hot">04</span> / model · cephalopod ink
-          </span>
+          <Kicker n="05" name="Model" />
           <span className="sp-mode" role="status">
             <span className={`led ${mode.led}`} />
             <b>{mode.tag}</b>
@@ -60,7 +59,16 @@ export default function Sepia() {
             <h1 className="display sp-title">
               SEPIA<span className="sp-dash">-</span>0
             </h1>
-            <p className="sp-kicker mono">a language model growing from what eight arms read</p>
+            <p className="sp-lede">SEPIA is a small AI model that learns from every page the agents keep. Watch it train and try it.</p>
+            <OnThisPage
+              className="sp-otp"
+              links={[
+                { id: 'sp-progress', label: 'Training progress' },
+                { id: 'sp-try', label: 'Try it' },
+                { id: 'sp-data', label: 'What it has read' },
+                { id: 'sp-arch', label: 'How it’s built' },
+              ]}
+            />
           </div>
           <aside className="sp-hero-r" aria-label="how unsure SEPIA is right now">
             <div className="label">uncertainty · perplexity</div>
@@ -81,54 +89,58 @@ export default function Sepia() {
         </div>
 
         <div className="sp-tiles">
-          <Tile label="step" value={model.step} fmt={(v) => fmtInt(v)} sub={`lr ${fmtSci(lrAt(model.step))}`} />
+          <Tile label="training step" value={model.step} fmt={(v) => fmtInt(v)} sub={`lr ${fmtSci(lrAt(model.step))}`} />
           <Tile label="train loss" value={trained ? model.loss : null} fmt={(v) => v.toFixed(3)} sub={trained ? `${(model.loss / Math.LN2).toFixed(2)} bits/char` : `random = ${LN_VOCAB.toFixed(3)}`} hot />
-          <Tile label="val loss" value={lastVal ?? null} fmt={(v) => v.toFixed(3)} sub={lastVal != null && trained ? `gap ${lastVal - model.loss >= 0 ? '+' : '−'}${Math.abs(lastVal - model.loss).toFixed(3)}` : `every ${HP.valEvery} steps`} />
-          <Tile label="params" value={params || null} fmt={(v) => fmtInt(v)} sub={params ? `${fmtInt((params * 4) / 1024)} KB of float32` : 'awaiting trainer'} />
-          <Tile label="corpus" value={model.corpusChars} fmt={(v) => fmtCompact(v)} unit="ch" sub={model.corpusChars >= MIN_CORPUS ? 'accepted text in memory' : model.step > 0 ? 'not reported by this feed' : `needs ${fmtCompact(MIN_CORPUS, 0)} to start`} />
+          <Tile label="validation loss" value={lastVal ?? null} fmt={(v) => v.toFixed(3)} sub={lastVal != null && trained ? `gap ${lastVal - model.loss >= 0 ? '+' : '−'}${Math.abs(lastVal - model.loss).toFixed(3)}` : `every ${HP.valEvery} steps`} />
+          <Tile label="parameters" value={params || null} fmt={(v) => fmtInt(v)} sub={params ? `${fmtInt((params * 4) / 1024)} KB of float32` : 'awaiting trainer'} />
+          <Tile label="text collected" value={model.corpusChars} fmt={(v) => fmtCompact(v)} unit="ch" sub={model.corpusChars >= MIN_CORPUS ? 'kept pages, as text' : model.step > 0 ? 'not reported by this feed' : `needs ${fmtCompact(MIN_CORPUS, 0)} to start`} />
           <Tile label="steps / sec" value={model.stepsPerSec || null} fmt={(v) => v.toFixed(1)} sub={`batch ${HP.batch} · cpu`} />
-          <Tile label="chars seen" value={seen} fmt={(v) => fmtCompact(v)} sub={epochs > 0 ? `${epochs < 10 ? epochs.toFixed(2) : epochs.toFixed(0)} passes over corpus` : 'one prediction per char'} />
+          <Tile label="characters read" value={seen} fmt={(v) => fmtCompact(v)} sub={epochs > 0 ? `${epochs < 10 ? epochs.toFixed(2) : epochs.toFixed(0)} passes over the text` : 'one prediction per char'} />
         </div>
       </header>
 
-      <Section n="01" id="sp-loss" title="Loss" kicker={`train loss every ${HP.lossEvery} steps, validation every ${HP.valEvery}. the dashed line is a blindfolded guess — everything below it is learning.`}>
+      <Terms keys={['sepia', 'agent', 'arm']} className="sp-terms" />
+
+      <Section id="sp-progress" title="Training progress" kicker="Loss measures how wrong SEPIA’s next-character guesses are — lower is better. The dashed line is a random guess; everything below it is learning.">
         <LossChart />
+        <div className="sp-sub">
+          <Samples />
+        </div>
       </Section>
 
-      <Section n="02" id="sp-talk" title="Talk to Sepia" kicker="it remembers 16 characters and has never been told what a word means. ask anyway.">
+      <Section id="sp-try" title="Try it" kicker="SEPIA is tiny — it remembers 16 characters and has never been told what a word means — so it babbles. Type the start of a sentence and it continues it.">
         <Talk />
       </Section>
 
-      <Section n="03" id="sp-samples" title="Samples" kicker={`every ${HP.sampleEvery} steps it writes ${HP.sampleLen} characters on its own. compare the oldest with the newest — the babble sharpens into crypto-speak.`}>
-        <Samples />
-      </Section>
-
-      <Section n="04" id="sp-data" title="Dataset" kicker="every page an arm accepts becomes training text. this is SEPIA's entire reading list.">
+      <Section id="sp-data" title="What it has read" kicker="Every page an agent keeps becomes training text. This is SEPIA’s entire reading list.">
         <Dataset />
       </Section>
 
-      <Section n="05" id="sp-arch" title="Architecture" kicker="no attention, no tokenizer. a lookup table, one hidden layer and a softmax over 96 symbols.">
+      <Section id="sp-arch" title="How it’s built" kicker="No attention, no tokenizer: a lookup table, one hidden layer and a choice between 96 symbols.">
         <Architecture />
       </Section>
 
-      <Section n="06" id="sp-road" title="Roadmap" kicker="three stages. honest tags. no dates.">
+      <Section id="sp-road" title="Roadmap" kicker="Three stages, with honest status tags and no dates.">
         <Roadmap />
       </Section>
+
+      <NextStep
+        className="sp-next"
+        text="Today your GPU earns INK by checking pages for duplicates; bigger SEPIA models are planned to train on connected GPUs. No install, no account."
+        secondary={{ to: '/earn', label: 'How rewards work' }}
+      />
     </div>
   )
 }
 
-function Section({ n, id, title, kicker, children }: { n: string; id: string; title: string; kicker: string; children: ReactNode }) {
+function Section({ id, title, kicker, children }: { id: string; title: string; kicker: string; children: ReactNode }) {
   return (
-    <section className="sp-sec" aria-labelledby={id}>
+    <section id={id} className="sp-sec pk-anchor" aria-labelledby={`${id}-h`}>
       <div className="sp-sh">
-        <span className="sp-sh-i mono">
-          <span className="hot">{n}</span> /
-        </span>
-        <h2 id={id} className="display sp-sh-t">
+        <h2 id={`${id}-h`} className="display sp-sh-t">
           {title}
         </h2>
-        <p className="sp-sh-k mono">{kicker}</p>
+        <p className="sp-sh-k">{kicker}</p>
       </div>
       {children}
     </section>

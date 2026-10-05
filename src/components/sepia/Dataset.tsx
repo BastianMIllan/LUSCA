@@ -40,7 +40,7 @@ export function Dataset() {
       <section className="ds-arms panel" aria-labelledby="ds-arms-h">
         <div className="panel-head">
           <span id="ds-arms-h">
-            <span className="hot">E</span>&nbsp;&nbsp;<b>By arm</b>
+            <span className="hot">E</span>&nbsp;&nbsp;<b>Pages by arm</b>
             <span className="lc-unit">&nbsp;&nbsp;{m === 'tokens' ? 'tokens kept' : 'pages kept'}</span>
           </span>
           <span className="seg" role="group" aria-label="bar metric">
@@ -90,7 +90,7 @@ export function Dataset() {
       <section className="ds-hosts panel" aria-labelledby="ds-hosts-h">
         <div className="panel-head">
           <span id="ds-hosts-h">
-            <span className="hot">F</span>&nbsp;&nbsp;<b>Top hosts</b>
+            <span className="hot">F</span>&nbsp;&nbsp;<b>Top websites</b>
           </span>
           <span>by pages · of {fmtInt(stats.domains || Object.keys(domains).length)}</span>
         </div>

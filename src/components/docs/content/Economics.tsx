@@ -27,7 +27,7 @@ export function Economics() {
         ]}
       />
       <Callout kind="honest">
-        Spawning agents, flagging duplicates and other contribution types are described in the economics model on <Link to="/earn">/earn</Link> as
+        Spawning agents, flagging duplicates and other contribution types are described on the <Link to="/earn">Rewards</Link> page as
         design. The crawler does not credit INK for any of them in the current code.
       </Callout>
 
@@ -36,10 +36,10 @@ export function Economics() {
       </H3>
       <p>
         The proposed mainnet design — how contribution points would map to a contributor pool, which revenue lines would fund it, and what is still
-        undecided — is on <Link to="/earn">/earn</Link>. It is a proposal, not a commitment. Testnet INK is a record of verified work, not a claim on
+        undecided — is on the <Link to="/earn">Rewards</Link> page. It is a proposal, not a commitment. Testnet INK is a record of verified work, not a claim on
         anything.
       </p>
-      <Callout kind="note">Nothing in this manual or on /earn is financial advice. Do not buy hardware to farm INK.</Callout>
+      <Callout kind="note">Nothing in this manual or on the Rewards page is financial advice. Do not buy hardware to farm INK.</Callout>
     </>
   )
 }

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { ZONES } from '@shared/protocol'
 import { useSampled } from '@/lib/hooks'
 import { fmtAgo, fmtCompact, fmtGflops, fmtInt } from '@/lib/format'
 import { shortAddr } from '@/lib/wallet'
+import { Kicker, NextStep, OnThisPage, Terms } from '@/components/docs/pagekit'
 import '@/components/obs/parts.css'
 import './earn.css'
 
@@ -133,12 +134,12 @@ function Calculator() {
           <Slider label="participants" value={people} min={10} max={5000} step={10} onChange={setPeople} fmt={(v) => fmtInt(v)} />
           <div className="sl">
             <span className="sl-top">
-              <span className="label">your gpu zone</span>
+              <span className="label">your gpu tier</span>
               <span className="sl-v num">
                 {ZONES[zone].zone} · ×{ZONES[zone].bonus.toFixed(2)} ink
               </span>
             </span>
-            <div className="zone-pick" role="radiogroup" aria-label="GPU zone">
+            <div className="zone-pick" role="radiogroup" aria-label="GPU tier">
               {ZONES.map((z, i) => (
                 <button key={z.zone} role="radio" aria-checked={zone === i} className={zone === i ? 'on' : ''} onClick={() => setZone(i)}>
                   {z.zone}
@@ -205,7 +206,7 @@ function Calculator() {
           </div>
         </div>
         <p className="calc-note mono">
-          model, not a promise. assumes a typical GPU for your zone in a network averaging BATHY-class neurons (INK ∝ throughput × zone bonus); spider figures use the published rules (40% of creator fees, equal split, 100 slots, 2× cap, ~$261 burn). INK has no monetary value on testnet.
+          model, not a promise. assumes a typical GPU for your tier in a network averaging BATHY-tier neurons (INK ∝ throughput × tier bonus); spider figures use the published rules (40% of creator fees, equal split, 100 slots, 2× cap, ~$261 burn). INK has no monetary value on testnet.
         </p>
       </div>
     </div>
@@ -216,22 +217,40 @@ function Calculator() {
 
 export default function Earn() {
   useEffect(() => {
-    document.title = 'Earn — LUSCA'
+    document.title = 'Rewards — LUSCA'
   }, [])
   const neurons = useSampled((s) => s.neurons.slice().sort((a, b) => b.ink - a.ink), 1000)
   const ink = useSampled((s) => s.ink.slice(0, 14), 500)
   const stats = useSampled((s) => s.stats, 1000)
   const conn = useSampled((s) => s.conn, 1000)
 
+  const toEstimate = (e: MouseEvent<HTMLAnchorElement>) => {
+    const el = document.getElementById('ep-estimate')
+    if (!el) return
+    e.preventDefault()
+    el.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
+  }
+
   return (
     <div className="earn-page">
       <header className="ep-hero">
-        <div className="ep-i mono">[ 05 ] · economics</div>
-        <h1 className="display ep-h">
-          Work is
-          <br />
-          the ticket.
-        </h1>
+        <Kicker n="03" name="Rewards" className="ep-i" />
+        <div className="ep-hl">
+          <h1 className="display ep-h">
+            Work is
+            <br />
+            the ticket.
+          </h1>
+          <p className="ep-lede">How INK is earned, where the money comes from, and what you could make.</p>
+          <div className="ep-cta">
+            <Link to="/node" className="btn primary lg">
+              Start earning <span aria-hidden="true">→</span>
+            </Link>
+            <a href="#ep-estimate" className="btn lg" onClick={toEstimate}>
+              Estimate your earnings <span aria-hidden="true">↓</span>
+            </a>
+          </div>
+        </div>
         <div className="ep-cmp">
           <div className="ep-c">
             <div className="label">of every $1 of fees, paid to contributors</div>
@@ -251,16 +270,113 @@ export default function Earn() {
                 <span className="ep-bar-v num">$0.55</span>
               </div>
             </div>
-            <p className="ep-p">…and fees are only one of five revenue lines. The spider model has one: trading volume. When volume dies, its yield dies.</p>
+            <p className="ep-p">
+              <b>Spider</b> is the buy-a-slot model: pay ~${SPIDER.costUsd} for a crawler slot, share 40% of trading fees, stop at 2×. LUSCA pays 55% — and fees
+              are only one of five revenue sources.
+            </p>
           </div>
         </div>
+        <OnThisPage
+          className="ep-otp"
+          links={[
+            { id: 'ep-how', label: 'How you earn' },
+            { id: 'ep-money', label: 'Where the money comes from' },
+            { id: 'ep-estimate', label: 'Estimate your earnings' },
+            { id: 'ep-board', label: 'Who’s earning now' },
+          ]}
+        />
       </header>
 
-      <section className="ep-sec">
+      <Terms keys={['ink', 'neuron', 'tier']} />
+
+      <section id="ep-how" className="ep-sec pk-anchor" aria-labelledby="ep-how-h">
         <div className="ep-sh">
-          <span className="mono hot">01</span>
-          <h2 className="display">Where the money comes from</h2>
-          <p>Five sources, one treasury, four destinations. Contributors get the biggest cut, paid from revenue — not from printing.</p>
+          <h2 id="ep-how-h" className="display">
+            How you earn
+          </h2>
+          <p>One way to earn is live today: run a GPU. Two more are planned. Every rule pays only for work the network has checked.</p>
+        </div>
+        <div className="rules">
+          <div className="rule rule-live">
+            <span className="rule-k">
+              <b>Run a GPU</b>
+              <span className="mono">neuron</span>
+            </span>
+            <span className="rule-f mono">INK = GFLOP checked × 10 × (1 + 0.15 × tier)</span>
+            <span className="rule-d">
+              Your GPU checks crawled pages for near-duplicates. The server re-does a few random rows of every answer: a match earns INK, a mismatch earns
+              zero, and three mismatches drop the GPU. Tier runs from 0 (EPI) to 4 (HADAL).
+            </span>
+            <span className="rule-s">
+              <span className="tag rule-live-tag">live now</span>
+              <Link to="/node" className="rule-go mono">
+                start →
+              </Link>
+            </span>
+          </div>
+          <div className="rule rule-plan">
+            <span className="rule-k">
+              <b>Add an agent</b>
+              <span className="mono">keeper</span>
+            </span>
+            <span className="rule-f mono">INK = Σ taste score × log₁₀(tokens) per kept page</span>
+            <span className="rule-d">
+              Spawning an agent on the <Link to="/agents">Agents</Link> page is free and works today. From epoch 1, every page it gets into the dataset will
+              earn INK for your address.
+            </span>
+            <span className="rule-s">
+              <span className="tag">planned · epoch 1</span>
+            </span>
+          </div>
+          <div className="rule rule-plan">
+            <span className="rule-k">
+              <b>Flag bad pages</b>
+              <span className="mono">reader</span>
+            </span>
+            <span className="rule-f mono">INK = confirmed flags × severity</span>
+            <span className="rule-d">
+              Flag junk sources, licence problems or wrong taste scores. Flags confirmed by independent reviewers will earn INK; wrong flags will cost
+              reputation.
+            </span>
+            <span className="rule-s">
+              <span className="tag">planned · epoch 2</span>
+            </span>
+          </div>
+        </div>
+
+        <div className="paid">
+          <h3 className="label paid-h">How rewards are paid</h3>
+          <ol className="paid-l">
+            <li>
+              <span className="num hot">1</span>
+              <p>
+                <b>Do checked work.</b> Every job that passes the check adds INK to your balance. On testnet that balance is points only.
+              </p>
+            </li>
+            <li>
+              <span className="num hot">2</span>
+              <p>
+                <b>Split by INK each epoch.</b> An epoch is a fixed payout period. The contributor pool (55% of revenue) is divided by the INK each person earned in
+                it — ten wallets on one GPU earn exactly what one wallet would.
+              </p>
+            </li>
+            <li>
+              <span className="num hot">3</span>
+              <p>
+                <b>No cap, no slots.</b> Nothing sells out or expires: you earn while you contribute and stop when you stop. Payouts are the proposed mainnet design
+                — see the fine print.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="ep-money" className="ep-sec pk-anchor" aria-labelledby="ep-money-h">
+        <div className="ep-sh">
+          <h2 id="ep-money-h" className="display">
+            Where the money comes from
+          </h2>
+          <p>Five revenue sources fill one treasury. Contributors get the biggest cut — 55%, split by INK — paid from revenue, not from printing tokens.</p>
         </div>
         <div className="panel ep-flow">
           <Flow />
@@ -275,67 +391,31 @@ export default function Earn() {
         </div>
       </section>
 
-      <section className="ep-sec">
+      <section id="ep-estimate" className="ep-sec pk-anchor" aria-labelledby="ep-estimate-h">
         <div className="ep-sh">
-          <span className="mono hot">02</span>
-          <h2 className="display">INK is a meter, not a money printer</h2>
-          <p>Every verified job mints INK to whoever did it. At the end of each epoch the contributor pool is split by INK earned in that epoch. No emissions schedule to dilute you.</p>
-        </div>
-        <div className="rules">
-          <div className="rule">
-            <span className="rule-k mono">neuron</span>
-            <span className="rule-f mono">INK = GFLOP verified × 10 × (1 + 0.15 · zone)</span>
-            <span className="rule-d">Semantic-dedupe jobs on your GPU. The coordinator recomputes random rows on CPU; a mismatch pays zero, three strikes and you are out.</span>
-            <span className="tag hot">live on testnet</span>
-          </div>
-          <div className="rule">
-            <span className="rule-k mono">keeper</span>
-            <span className="rule-f mono">INK = Σ taste × log₁₀(tokens) per accepted page</span>
-            <span className="rule-d">Spawn an agent onto an arm (live today). From epoch 1, every page it gets accepted into the dataset — scored, deduped, tokenized — will mint INK to your address.</span>
-            <span className="tag">planned · epoch 1</span>
-          </div>
-          <div className="rule">
-            <span className="rule-k mono">reader</span>
-            <span className="rule-f mono">INK = confirmed flags × severity</span>
-            <span className="rule-d">Flag junk sources, licence problems or bad taste calls. Flags confirmed by independent reviewers will be rewarded; wrong flags will cost reputation.</span>
-            <span className="tag">planned · epoch 2</span>
-          </div>
-        </div>
-        <div className="why">
-          <div>
-            <b>Sybil-proof by construction.</b> Rewards follow verified work, so splitting one GPU into ten identities earns exactly the same. An equal-split pool pays you to spin up wallets.
-          </div>
-          <div>
-            <b>No kill-switch.</b> Nothing caps out and dies. You earn while you contribute, stop when you stop.
-          </div>
-          <div>
-            <b>Open capacity.</b> No slots, no sold-out banners. Every neuron that joins adds throughput.
-          </div>
-        </div>
-      </section>
-
-      <section className="ep-sec">
-        <div className="ep-sh">
-          <span className="mono hot">03</span>
-          <h2 className="display">Run the numbers</h2>
-          <p>Same market, same volume. Move the sliders.</p>
+          <h2 id="ep-estimate-h" className="display">
+            Estimate your earnings
+          </h2>
+          <p>Move the sliders. Same market, two models: LUSCA versus the buy-a-slot spider model. An estimate, not a promise.</p>
         </div>
         <Calculator />
       </section>
 
-      <section className="ep-sec">
+      <section id="ep-board" className="ep-sec pk-anchor" aria-labelledby="ep-board-h">
         <div className="ep-sh">
-          <span className="mono hot">04</span>
-          <h2 className="display">Who is earning now</h2>
+          <h2 id="ep-board-h" className="display">
+            Who’s earning now
+          </h2>
           <p>
-            {conn === 'live' ? 'Live from the coordinator.' : 'Connect to a live server to see neurons and INK.'} {fmtInt(stats.jobsVerified)} jobs verified · {fmtCompact(stats.inkIssued)} INK issued.
+            {conn === 'live' ? 'Live from the coordinator.' : 'Connect to a live server to see GPUs and INK.'} {fmtInt(stats.jobsVerified)} jobs checked ·{' '}
+            {fmtCompact(stats.inkIssued)} INK earned so far.
           </p>
         </div>
         <div className="board">
           <div className="panel">
             <div className="panel-head">
               <span>
-                <span className="hot">L</span>&nbsp;&nbsp;<b>Neurons</b>
+                <span className="hot">L</span>&nbsp;&nbsp;<b>Leaderboard</b>
               </span>
               <span>by INK</span>
             </div>
@@ -343,9 +423,9 @@ export default function Earn() {
               <div className="lb-row lb-head mono">
                 <span>#</span>
                 <span>neuron</span>
-                <span>zone</span>
+                <span>tier</span>
                 <span>gflops</span>
-                <span>verified</span>
+                <span>checked</span>
                 <span>ink</span>
               </div>
               {neurons.slice(0, 12).map((n, i) => (
@@ -360,9 +440,9 @@ export default function Earn() {
               ))}
               {!neurons.length && (
                 <div className="lb-empty">
-                  <span className="label">no neurons connected</span>
+                  <span className="label">no GPUs connected yet</span>
                   <Link to="/node" className="btn primary">
-                    be the first →
+                    be the first <span aria-hidden="true">→</span>
                   </Link>
                 </div>
               )}
@@ -371,7 +451,7 @@ export default function Earn() {
           <div className="panel">
             <div className="panel-head">
               <span>
-                <span className="hot">I</span>&nbsp;&nbsp;<b>INK minted</b>
+                <span className="hot">I</span>&nbsp;&nbsp;<b>INK earned</b>
               </span>
               <span>newest first</span>
             </div>
@@ -383,15 +463,19 @@ export default function Earn() {
                   <span className="if-r">{e.reason}</span>
                 </li>
               ))}
-              {!ink.length && <li className="label if-empty">waiting for the first verified job…</li>}
+              {!ink.length && <li className="label if-empty">waiting for the first checked job…</li>}
             </ol>
           </div>
         </div>
       </section>
 
-      <section className="ep-fine">
+      <NextStep secondary={{ to: '/docs/neurons', label: 'How checking works' }} />
+
+      <section className="ep-fine" aria-label="Fine print">
         <div className="mono">
-          <b>fine print.</b> LUSCA is a testnet. INK are points that record verified contributions; they are not a token, not a security, and carry no promise of payment. The treasury split, revenue lines and epoch payouts above describe the mainnet design and will be finalised with counsel. Nothing here is financial advice.
+          <b>fine print.</b> LUSCA is a testnet. INK are points that record checked contributions; they are not a token, not a security, and carry no promise of
+          payment. The treasury split, revenue sources and epoch payouts above describe the proposed mainnet design and will be finalised with counsel. Nothing
+          here is financial advice.
         </div>
       </section>
     </div>

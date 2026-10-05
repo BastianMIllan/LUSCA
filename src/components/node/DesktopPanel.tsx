@@ -70,27 +70,18 @@ export function DesktopPanel() {
   }
 
   return (
-    <section className="nd-sec" aria-labelledby="desk-h">
-      <header className="sec-head">
-        <p className="sec-k mono">
-          <span className="sec-i">06 /</span> a headless neuron for the terminal — same protocol, same verification
-        </p>
-        <h2 id="desk-h" className="display">
-          Desktop node
-        </h2>
-      </header>
       <div className="nd-grid desk-grid">
         <div className="nd-cell desk-cmd">
           <div className="panel-head">
             <span>
-              <span className="hot">A</span>&nbsp;&nbsp;<b>Run it</b>
+              <span className="hot">A</span>&nbsp;&nbsp;<b>Copy the command</b>
             </span>
-            <span className="nd-meta">from the LUSCA repo root · node 20+</span>
+            <span className="nd-meta">run from the LUSCA repo folder · node 20+</span>
           </div>
           <div className="dk-body">
             <div className="dk-field">
               <label htmlFor={labelId} className="label">
-                neuron label
+                name on the leaderboard
               </label>
               <input
                 id={labelId}
@@ -101,7 +92,7 @@ export function DesktopPanel() {
                 autoComplete="off"
                 onChange={(e) => setLabel(e.target.value)}
               />
-              <span className="dk-hint mono">{address ? 'wallet flag added from your connected wallet' : 'no wallet connected — INK is tracked to the machine'}</span>
+              <span className="dk-hint mono">{address ? 'your connected wallet is added to the command' : 'no wallet connected · INK is tracked to that machine'}</span>
             </div>
             <div className="code">
               <div className="code-bar mono">
@@ -126,7 +117,8 @@ export function DesktopPanel() {
             </span>
             {conn !== 'live' && (
               <p className="nd-note mono">
-                no coordinator reachable from this page right now — the desktop node retries with backoff until one answers at <span className="nowrap">--server</span>.
+                the LUSCA server is not reachable from this page right now. the desktop app keeps retrying until it answers at{' '}
+                <span className="nowrap">--server</span>.
               </p>
             )}
           </div>
@@ -140,35 +132,34 @@ export function DesktopPanel() {
           </div>
           <ol className="dk-steps">
             <li>
-              <span className="dk-n mono">01</span>
+              <span className="dk-n mono">1</span>
               <span>
-                <b>Benchmarks</b> one CPU thread with a JavaScript matmul and reports its median GFLOPS.
+                <b>Benchmarks</b> one CPU thread and reports its speed in GFLOPS.
               </span>
             </li>
             <li>
-              <span className="dk-n mono">02</span>
+              <span className="dk-n mono">2</span>
               <span>
-                <b>Registers</b> over the websocket as a <span className="mono">desktop</span> neuron; the server assigns the zone from the score.
+                <b>Connects</b> to the LUSCA server, which sets its tier from that score.
               </span>
             </li>
             <li>
-              <span className="dk-n mono">03</span>
+              <span className="dk-n mono">3</span>
               <span>
-                <b>Loops</b> job.request → cosine best-match per row (<span className="mono">bestMatchesCPU</span>) → job.result, printing every verdict and
-                the running INK total.
+                <b>Works</b> through jobs one after another and prints each result and your running INK total.
               </span>
             </li>
             <li>
-              <span className="dk-n mono">04</span>
+              <span className="dk-n mono">4</span>
               <span>
-                <b>Survives</b> a warming corpus, cool-downs and dropped sockets: backs off and reconnects on its own. Ctrl-C leaves cleanly.
+                <b>Reconnects</b> on its own if the connection drops. Press Ctrl-C to stop.
               </span>
             </li>
           </ol>
           <dl className="nd-kv dk-flags">
             <div>
               <dt>--server</dt>
-              <dd>coordinator socket · default ws://localhost:8787/ws</dd>
+              <dd>LUSCA server address · default ws://localhost:8787/ws</dd>
             </div>
             <div>
               <dt>--label</dt>
@@ -189,6 +180,5 @@ export function DesktopPanel() {
           </dl>
         </div>
       </div>
-    </section>
   )
 }

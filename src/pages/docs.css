@@ -121,6 +121,12 @@
 .ds-foot a:hover {
   color: var(--fg);
 }
+.ds-foot a.ds-foot-hot {
+  color: var(--hot);
+}
+.ds-foot a.ds-foot-hot:hover {
+  color: var(--hot-1);
+}
 
 /* ─── main column ─────────────────────────────────────── */
 .docs-main {
@@ -136,28 +142,119 @@
 .dhero-top {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px 22px;
-  margin-bottom: 30px;
-  font-size: var(--t-2xs);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--fg-2);
+  margin-bottom: 24px;
 }
 .dhero-rev {
   margin-left: auto;
+  font-size: var(--t-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--fg-3);
 }
 .dhero-h {
-  font-size: clamp(48px, 9vw, 128px);
+  font-size: clamp(44px, 6.4vw, 96px);
   line-height: 0.84;
   color: var(--fg);
 }
 .dhero-p {
-  max-width: 620px;
-  margin-top: 30px;
-  font-size: 16px;
-  line-height: 1.65;
+  max-width: 52ch;
+  margin-top: 22px;
+  font-size: clamp(16px, 1.3vw, 19px);
+  line-height: 1.5;
   color: var(--fg-1);
+}
+
+/* new here? start with these 3 */
+.dnew {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  margin-top: 32px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+}
+.dnew-h {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-right: 1px solid var(--line-2);
+}
+.dnew-h .label {
+  color: var(--hot);
+}
+.dnew-t {
+  font-family: var(--f-display);
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: 17px;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  color: var(--fg);
+}
+.dnew-l {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  list-style: none;
+  min-width: 0;
+}
+.dnew-l li {
+  min-width: 0;
+  border-right: 1px solid var(--line);
+}
+.dnew-l li:last-child {
+  border-right: 0;
+}
+.dnew-c {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: 'n name' '. d' '. go';
+  gap: 6px 10px;
+  height: 100%;
+  padding: 16px;
+  transition: background var(--dur-1) var(--ease);
+}
+.dnew-c:hover {
+  background: var(--bg-3);
+}
+.dnew-n {
+  grid-area: n;
+  font-size: var(--t-sm);
+  color: var(--fg-3);
+}
+.dnew-name {
+  grid-area: name;
+  font-family: var(--f-mono);
+  font-size: var(--t-xs);
+  font-weight: 600;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--fg);
+}
+.dnew-d {
+  grid-area: d;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.dnew-go {
+  grid-area: go;
+  align-self: end;
+  margin-top: 4px;
+  font-size: var(--t-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--fg-2);
+}
+.dnew-c:hover .dnew-go,
+.dnew-hot .dnew-go,
+.dnew-hot .dnew-n {
+  color: var(--hot);
+}
+.dnew-hot {
+  box-shadow: inset 0 2px 0 var(--hot);
 }
 .dhero-tele {
   display: flex;
@@ -915,6 +1012,24 @@
   line-height: 1.55;
   color: var(--fg-1);
 }
+.dgloss-row:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+.dgloss-plain {
+  margin-bottom: 28px;
+}
+.dgloss-plain .dgloss-row {
+  background: var(--bg-1);
+}
+.dgloss-plain .dgloss-row dt::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  vertical-align: 1px;
+  background: var(--hot);
+}
 
 /* end */
 .docs-end {
@@ -1185,6 +1300,32 @@
 @media (max-width: 1100px) {
   .dtoc-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .dnew {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dnew-h {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 12px;
+    padding: 12px 16px 0;
+    border-right: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .dnew-l {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dnew-l li {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .dnew-l li:last-child {
+    border-bottom: 0;
+  }
+  .dnew-c {
+    padding: 14px 16px;
   }
 }
 

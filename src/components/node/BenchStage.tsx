@@ -128,8 +128,8 @@ export function BenchStage({ state }: { state: StageState }) {
     ? prog?.phase === 'measure'
       ? 'running median'
       : prog?.phase === 'warmup'
-        ? 'clock ramp · estimate'
-        : 'validating kernel'
+        ? 'warming up · estimate'
+        : 'checking the answer'
     : bench
       ? 'median · final'
       : 'awaiting run'
@@ -137,18 +137,17 @@ export function BenchStage({ state }: { state: StageState }) {
   return (
     <Stage
       id="bench"
-      n="02"
-      title="Benchmark"
-      depth="MESO · 200–1,000 m"
-      kicker="time a real matmul"
+      n="2"
+      title="10-second benchmark"
+      kicker="A real math workload, timed on your GPU. The score (GFLOPS = billions of operations per second) sets your tier."
       state={state}
-      lockedNote="locked — probe the adapter in 01 first"
+      lockedNote="waiting for step 1 · detect your GPU"
     >
       <div className="nd-grid bench-grid">
         <div className="nd-cell bench-read scan">
           <div className="panel-head">
             <span>
-              <span className="hot">A</span>&nbsp;&nbsp;<b>Throughput</b>
+              <span className="hot">A</span>&nbsp;&nbsp;<b>Speed</b>
             </span>
             <span className="nd-meta">{cpuPath ? 'JS matmul · cpu' : 'WGSL tiled GEMM · fp32'}</span>
           </div>
@@ -161,13 +160,13 @@ export function BenchStage({ state }: { state: StageState }) {
               <span className="br-unit">GFLOPS</span>
             </div>
             <div className="br-sub mono">
-              {shown >= 1000 ? `= ${(shown / 1000).toFixed(2)} TFLOPS fp32` : 'single-precision multiply-adds × 2 / second'}
+              {shown >= 1000 ? `= ${(shown / 1000).toFixed(2)} TFLOPS fp32` : 'billions of math operations per second'}
               {n ? ` · N=${n}` : ''}
             </div>
             <Scope samples={running || samples.length ? samples : []} />
             <div className="br-phases">
-              <PhaseRow i="a" name="validate" what={cpuPath ? 'gpu only' : '132×76×40 vs cpu'} value={ph.validate} active={ph.active === 0} />
-              <PhaseRow i="b" name="warm-up" what="clock ramp until stable" value={ph.warm} active={ph.active === 1} />
+              <PhaseRow i="a" name="check" what={cpuPath ? 'gpu only' : 'gpu answer vs cpu answer'} value={ph.validate} active={ph.active === 0} />
+              <PhaseRow i="b" name="warm-up" what="run until clocks settle" value={ph.warm} active={ph.active === 1} />
               <PhaseRow i="c" name="measure" what={cpuPath ? '6 timed runs' : '7 timed batches / size'} value={ph.measure} active={ph.active === 2} />
             </div>
           </div>
@@ -176,27 +175,27 @@ export function BenchStage({ state }: { state: StageState }) {
         <div className="nd-cell bench-side">
           <div className="panel-head">
             <span>
-              <span className="hot">B</span>&nbsp;&nbsp;<b>Runs</b>
+              <span className="hot">B</span>&nbsp;&nbsp;<b>Timed runs</b>
             </span>
             <span className="nd-meta">{bench ? `${bench.runs.length} @ N=${bench.n}` : '—'}</span>
           </div>
           <div className="bs-act">
             <p className="nd-lede">
               {cpuPath
-                ? 'No usable GPU: a 192×192 JavaScript matmul is timed on this thread instead. It is honest, and slow.'
-                : 'A register-blocked WGSL kernel (64×64 tiles, 4×4 per thread) is checked against the CPU, warmed until clocks settle, then timed at N=1024 and N=2048. The best median wins.'}
+                ? 'No usable GPU, so a small matrix multiply is timed on the CPU instead. Honest, and slow.'
+                : 'Your GPU’s answer is first checked against the CPU, then the GPU warms up and a large matrix multiply is timed several times. The median is your score.'}
             </p>
             <div className="nd-actions">
-              <button type="button" className="btn primary lg" onClick={() => void benchmark()} disabled={running || looping || state === 'locked'} aria-busy={running}>
-                {running ? 'measuring…' : bench ? 're-run benchmark' : 'run benchmark'}
+              <button type="button" className={`btn lg ${bench ? '' : 'primary'}`} onClick={() => void benchmark()} disabled={running || looping || state === 'locked'} aria-busy={running}>
+                {running ? 'measuring…' : bench ? 'run again' : 'run benchmark'}
               </button>
               {bench && !running && (
                 <button type="button" className="btn lg" onClick={() => scrollToId('zone')}>
-                  see your zone <span aria-hidden="true">↓</span>
+                  next: your tier <span aria-hidden="true">↓</span>
                 </button>
               )}
             </div>
-            {looping && <p className="nd-note mono">the neuron is diving — stop it in 04 to re-benchmark.</p>}
+            {looping && <p className="nd-note mono">stop earning first to run the benchmark again.</p>}
             {status === 'error' && error && (
               <p className="nd-err mono" role="alert">
                 {error}
@@ -239,7 +238,7 @@ export function BenchStage({ state }: { state: StageState }) {
               <dd>{bench ? `${(bench.ms / 1000).toFixed(1)} s` : '—'}</dd>
             </div>
             <div>
-              <dt>zone</dt>
+              <dt>tier</dt>
               <dd>{zone ? `${zone} · ${zoneName}` : '—'}</dd>
             </div>
           </dl>

@@ -16,8 +16,8 @@ export function TasteHistory({ scores }: { scores: number[] }) {
   return (
     <div className="rh">
       <div className="rh-h">
-        <span className="label">taste history</span>
-        <span className="label num">{last.length ? `n=${last.length} · avg ${avg.toFixed(2)} · ${pass} pass` : 'no tastings yet'}</span>
+        <span className="label">recent taste scores</span>
+        <span className="label num">{last.length ? `last ${last.length} · avg ${avg.toFixed(2)} · ${pass} ≥ ${TASTE_MIN}` : 'nothing scored yet'}</span>
       </div>
       <div className="tsh" role="img" aria-label={last.length ? `Last ${last.length} taste scores, average ${avg.toFixed(2)}, ${pass} above the ${TASTE_MIN} threshold` : 'No taste scores yet'}>
         <span className="tsh-line" style={{ bottom: `${TASTE_MIN * 100}%` }} aria-hidden="true">

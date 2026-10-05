@@ -2,11 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { ZONES } from '@shared/protocol'
 import type { Zone } from '@shared/protocol'
 import { useNeuron } from '@/lib/gpu'
-import type { GpuDetect } from '@/lib/gpu'
 import { useTween } from '@/lib/hooks'
 import { Stage } from './Stage'
 import type { StageState } from './Stage'
-import { ZONE_DEPTH, bandPos, depthFor, fmtG, fmtM, scrollToId, zoneIdx } from './util'
+import { bandPos, depthFor, deviceName, fmtG, fmtM, scrollToId, zoneIdx } from './util'
 
 const BOUNDS = [0, 200, 1000, 4000, 6000, 11000]
 
@@ -21,15 +20,6 @@ const SNOW = (() => {
   }
   return Array.from({ length: 42 }, () => ({ x: 6 + r() * 88, y: r() * 500, w: 0.6 + r() * 1.4, o: 0.15 + r() * 0.45 }))
 })()
-
-function deviceName(det: GpuDetect | null, cpu: boolean): string {
-  if (cpu || !det || !det.supported) return 'CPU'
-  const desc = det.info.description.trim()
-  if (desc) return desc.replace(/\(R\)|\(TM\)/gi, '').replace(/\s+/g, ' ').trim()
-  const vendor = det.label.split('·')[0].trim()
-  const arch = det.info.architecture || det.info.device
-  return arch ? `${vendor} ${arch}` : vendor
-}
 
 export function ZoneGauge({ zone, depth, active }: { zone: Zone | null; depth: number; active: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -140,18 +130,23 @@ export function ZoneStage({ state }: { state: StageState }) {
   const info = zi >= 0 ? ZONES[zi] : null
   const next = zi >= 0 && zi + 1 < ZONES.length ? ZONES[zi + 1] : null
   const name = deviceName(det, backend === 'cpu' || bench?.backend === 'cpu')
-  const verb = zone === 'EPI' ? 'floats in' : zone === 'HADAL' ? 'hits the floor of' : 'sinks to'
-  const shownDepth = useTween(depth, 0.05)
 
   return (
-    <Stage id="zone" n="03" title="Zone" depth="BATHY · 1,000–4,000 m" kicker="find your depth" state={state} lockedNote="locked — run the benchmark in 02 first">
+    <Stage
+      id="zone"
+      n="3"
+      title="Your tier"
+      kicker="Your benchmark score puts your GPU in one of five tiers. Deeper tier = bigger jobs + a bigger INK bonus."
+      state={state}
+      lockedNote="waiting for step 2 · the benchmark"
+    >
       <div className="nd-grid zone-grid">
         <div className="nd-cell zg-cell">
           <div className="panel-head">
             <span>
-              <span className="hot">A</span>&nbsp;&nbsp;<b>Water column</b>
+              <span className="hot">A</span>&nbsp;&nbsp;<b>The five tiers</b>
             </span>
-            <span className="nd-meta">0 → 11,000 m</span>
+            <span className="nd-meta">named after ocean depths</span>
           </div>
           <ZoneGauge zone={zone} depth={depth} active={!!bench} />
         </div>
@@ -159,62 +154,63 @@ export function ZoneStage({ state }: { state: StageState }) {
         <div className="nd-cell zone-copy">
           <div className="panel-head">
             <span>
-              <span className="hot">B</span>&nbsp;&nbsp;<b>Placement</b>
+              <span className="hot">B</span>&nbsp;&nbsp;<b>Your result</b>
             </span>
-            <span className="nd-meta">{info ? info.name.toLowerCase() : '—'}</span>
+            <span className="nd-meta">{info ? info.name.toLowerCase() : 'not measured'}</span>
           </div>
           <div className="zc-body">
-            <div className="label">your depth</div>
-            <div className="zc-depth num">{bench ? fmtM(shownDepth) : '— m'}</div>
-            <p className="zc-h display-cond">
+            <div className="label">your tier</div>
+            <div className={`zc-tier display ${info ? '' : 'zc-tier-none'}`}>{info ? info.zone : '—'}</div>
+            <p className="zc-h">
               {info ? (
                 <>
-                  your {name} {verb} <span className="hot">{info.zone}</span>
+                  Your {name} scored {fmtG(g)} GFLOPS, which puts it in <b>{info.zone}</b>. You earn <b className="hot">×{info.bonus.toFixed(2)}</b> INK per
+                  verified job.
                 </>
               ) : (
-                'depth unknown until measured'
+                'Run the benchmark to see your tier.'
               )}
             </p>
             <dl className="nd-kv">
               <div>
-                <dt>zone</dt>
+                <dt>tier</dt>
                 <dd>{info ? `${info.zone} · ${info.name}` : '—'}</dd>
               </div>
               <div>
-                <dt>band</dt>
-                <dd>{info ? `${ZONE_DEPTH[info.zone][0].toLocaleString('en-US')}–${ZONE_DEPTH[info.zone][1].toLocaleString('en-US')} m` : '—'}</dd>
-              </div>
-              <div>
-                <dt>measured</dt>
+                <dt>benchmark score</dt>
                 <dd>{bench ? `${fmtG(g)} GFLOPS` : '—'}</dd>
               </div>
               <div>
-                <dt>ink / gflop</dt>
-                <dd className="zc-weight">{info ? `×${info.bonus.toFixed(2)} · jobs ${info.job}` : '—'}</dd>
+                <dt>ink bonus</dt>
+                <dd className="zc-weight">{info ? `×${info.bonus.toFixed(2)}` : '—'}</dd>
               </div>
               <div>
-                <dt>vram guidance</dt>
+                <dt>job size</dt>
+                <dd>{info ? `${info.job} (rows × columns)` : '—'}</dd>
+              </div>
+              <div>
+                <dt>typical gpu memory</dt>
                 <dd>{info ? info.vram : '—'}</dd>
               </div>
               <div>
-                <dt>next zone</dt>
+                <dt>next tier</dt>
                 <dd>
                   {next
-                    ? `${next.zone} at ${next.minGflops.toLocaleString('en-US')} GFLOPS · +${Math.max(0, Math.ceil(((next.minGflops - g) / Math.max(g, 1)) * 100)).toLocaleString('en-US')}%`
+                    ? `${next.zone} at ${next.minGflops.toLocaleString('en-US')} GFLOPS`
                     : info
-                      ? 'none — this is the floor'
+                      ? 'none — this is the deepest tier'
                       : '—'}
                 </dd>
               </div>
             </dl>
             <p className="zc-note">
-              Zone comes from the measured GFLOPS alone — browsers cannot read VRAM, so the VRAM column is guidance. Deeper zones get proportionally
-              larger jobs (16×512 → 256×8192 rows × cols, 4× the FLOPs per step), and every verified GFLOP pays INK with a +15% bonus per zone below EPI.
+              Your tier comes from the benchmark score only. Browsers can’t read GPU memory, so the memory column is a guide. Each tier down gets 4× bigger
+              jobs and +15% INK.
             </p>
             {bench && (
               <div className="nd-actions">
-                <button type="button" className="btn primary lg" onClick={() => scrollToId('dive')}>
-                  begin the dive <span aria-hidden="true">↓</span>
+                <button type="button" className="btn lg" onClick={() => scrollToId('dive')}>
+                  next: verified jobs <span aria-hidden="true">↓</span>
                 </button>
               </div>
             )}

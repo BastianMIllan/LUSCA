@@ -144,7 +144,7 @@ export function Talk() {
       <form className="tk-form panel" onSubmit={onSubmit} aria-describedby={!live ? 'tk-off' : undefined}>
         <div className="panel-head">
           <span>
-            <span className="hot">B</span>&nbsp;&nbsp;<b>Prompt</b>
+            <span className="hot">C</span>&nbsp;&nbsp;<b>Your prompt</b>
           </span>
           <span className="tk-state">
             <span className={`led ${live ? 'on pulse' : ''}`} /> {live ? 'model online' : 'model offline'}
@@ -154,7 +154,7 @@ export function Talk() {
           <div className="tk-field">
             <div className="tk-lab">
               <label htmlFor="tk-prompt" className="label">
-                seed text
+                start of a sentence
               </label>
               <span className="label dimmer num">
                 {prompt.length}/{MAX_PROMPT}
@@ -189,7 +189,7 @@ export function Talk() {
           <div className="tk-slider">
             <div className="tk-lab">
               <label htmlFor="tk-temp" className="label">
-                temperature
+                randomness · temperature
               </label>
               <output htmlFor="tk-temp" className="tk-val num">
                 {temp.toFixed(2)}
@@ -241,7 +241,7 @@ export function Talk() {
       <section className="tk-out panel" aria-labelledby="tk-out-h">
         <div className="panel-head">
           <span id="tk-out-h">
-            <span className="hot">C</span>&nbsp;&nbsp;<b>Output</b>
+            <span className="hot">D</span>&nbsp;&nbsp;<b>SEPIA’s reply</b>
           </span>
           <span className="tk-meta-top">{cur ? `${fmtInt(cur.ms)} ms model · ${fmtInt(cur.rtt)} ms round trip` : live ? 'awaiting a seed' : 'read-only'}</span>
         </div>

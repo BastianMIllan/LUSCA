@@ -1,17 +1,20 @@
-// /agents — THE ARMS: every agent, every arm, live.
+// /agents — every agent, live: who they are, what they are doing, and a form to add one.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import type { AgentInfo } from '@shared/protocol'
 import { ROMAN, SECTORS } from '@shared/sectors'
 import { Stat, stateTone } from '@/components/obs/parts'
+import { Kicker, NextStep, OnThisPage, Terms } from '@/components/docs/pagekit'
 import { useSampled } from '@/lib/hooks'
 import { fmtCompact, fmtInt } from '@/lib/format'
 import { AgentTable } from './AgentTable'
 import { DEFAULT_DIR, SORT_LABEL, sortAgents, type SortKey, type SortSpec } from './sort'
 import { SpawnPanel } from './SpawnPanel'
-import { WORKING, byCode, connShort, connWord, seenByAgent, useSettledConn, withSeen } from './util'
+import { WORKING, byCode, connShort, seenByAgent, useSettledConn, withSeen } from './util'
 
 type Origin = 'all' | 'genesis' | 'spawned'
+
+const ORIGIN_LABEL: Record<Origin, string> = { all: 'all', genesis: 'built-in', spawned: 'spawned' }
 
 function parseArm(v: string | null): number | null {
   if (v === null || v === '') return null
@@ -136,53 +139,55 @@ export function ArmsView() {
     <div className="ag">
       <header className="ag-head">
         <div className="ag-title grid-bg">
-          <div className="ag-idx mono">
-            <span className="hot">02</span> / agents
+          <Kicker n="04" name="Agents" className="ag-idx">
             <span className="ag-conn">
               <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} /> {connShort(conn)}
             </span>
-          </div>
+          </Kicker>
           <h1 className="display">The Arms</h1>
-          <p className="ag-kicker mono">
-            every agent, every arm, live <span className="dimmer">· {connWord(conn)}</span>
-          </p>
-          <a href="#spawn" className="ag-jump label">
-            spawn an agent ↓
-          </a>
+          <p className="ag-lede">Every automated reader in the swarm, what it’s doing right now, and how to add your own.</p>
+          <OnThisPage
+            links={[
+              { id: 'all-agents', label: 'All agents' },
+              { id: 'add-agent', label: 'Add an agent' },
+            ]}
+          />
         </div>
         <div className="ag-stats">
-          <Stat label="agents" value={agents.length} sub={`${agents.length - spawnedN} genesis · ${spawnedN} spawned`} />
-          <Stat label="active now" value={active} hot sub={`${tasting} tasting this instant`} />
+          <Stat label="agents" value={agents.length} sub={`${agents.length - spawnedN} built-in · ${spawnedN} spawned`} />
+          <Stat label="working now" value={active} hot sub={`${tasting} scoring a page`} />
           <Stat label="pages kept" value={stats.pages} sub={`${fmtInt(stats.pagesPerMin)} / min`} />
-          <Stat label="accept rate" value={accept} suffix="%" sub={`${fmtInt(stats.rejected)} dropped`} />
-          <Stat label="hosts" value={stats.domains} sub={`${fmtCompact(stats.frontier)} urls queued`} />
+          <Stat label="kept rate" value={accept} suffix="%" sub={`${fmtInt(stats.rejected)} dropped`} />
+          <Stat label="websites" value={stats.domains} sub={`${fmtCompact(stats.frontier)} links queued`} />
         </div>
       </header>
 
-      <nav className="ag-strip" aria-label="Filter agents by arm">
-        <ArmCell sector={null} agents={agents} pages={stats.pages} on={arm === null} onPick={() => setArm(null)} />
-        {SECTORS.map((s) => (
-          <ArmCell
-            key={s.id}
-            sector={s.id}
-            agents={agents.filter((a) => a.sector === s.id)}
-            pages={sectors.find((x) => x.id === s.id)?.pages ?? 0}
-            on={arm === s.id}
-            onPick={() => setArm(arm === s.id ? null : s.id)}
-          />
-        ))}
-      </nav>
+      <Terms keys={['agent', 'arm', 'taste']} />
 
       <div className="ag-body">
-        <section className="panel ag-roster" aria-labelledby="ag-roster-h">
+        <section className="panel ag-roster pk-anchor" id="all-agents" aria-labelledby="ag-roster-h">
           <div className="panel-head">
             <span id="ag-roster-h">
-              <span className="hot">A</span>&nbsp;&nbsp;<b>Roster</b>
+              <span className="hot">A</span>&nbsp;&nbsp;<b>All agents</b>
             </span>
             <span className="num">
               {shown.length}/{agents.length} · by {SORT_LABEL[sort.key]} {sort.dir === 1 ? '↑' : '↓'}
             </span>
           </div>
+          <p className="ag-hint">Filter by arm or search. Click any agent to see every step it took.</p>
+          <nav className="ag-strip" aria-label="Filter agents by arm">
+            <ArmCell sector={null} agents={agents} pages={stats.pages} on={arm === null} onPick={() => setArm(null)} />
+            {SECTORS.map((s) => (
+              <ArmCell
+                key={s.id}
+                sector={s.id}
+                agents={agents.filter((a) => a.sector === s.id)}
+                pages={sectors.find((x) => x.id === s.id)?.pages ?? 0}
+                on={arm === s.id}
+                onPick={() => setArm(arm === s.id ? null : s.id)}
+              />
+            ))}
+          </nav>
           <div className="ag-tools">
             <label className="ag-search">
               <span className="sr-only">Search agents</span>
@@ -192,7 +197,7 @@ export function ArmsView() {
               <input
                 ref={searchRef}
                 type="search"
-                placeholder="search code, name, host, owner"
+                placeholder="search name, code, website, owner"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 autoComplete="off"
@@ -202,7 +207,7 @@ export function ArmsView() {
             <div className="ag-seg" role="group" aria-label="Filter by origin">
               {(['all', 'genesis', 'spawned'] as Origin[]).map((o) => (
                 <button key={o} type="button" className={origin === o ? 'on' : ''} aria-pressed={origin === o} onClick={() => setOrigin(o)}>
-                  {o}
+                  {ORIGIN_LABEL[o]}
                 </button>
               ))}
             </div>
@@ -235,21 +240,26 @@ export function ArmsView() {
               sort={sort}
               onSort={onSort}
               freshId={freshId}
-              empty={loading ? 'surfacing — waiting for the first agents…' : agents.length === 0 ? 'no agents reported yet' : 'no agent matches — clear the filter or search'}
+              empty={loading ? 'connecting — waiting for the first agents…' : agents.length === 0 ? 'no agents reported yet' : 'no agent matches — clear the filter or search'}
             />
           </div>
         </section>
 
-        <aside className="panel ag-spawn" id="spawn" aria-labelledby="ag-spawn-h">
+        <aside className="panel ag-spawn pk-anchor" id="add-agent" aria-labelledby="ag-spawn-h">
           <div className="panel-head">
             <span id="ag-spawn-h">
-              <span className="hot">B</span>&nbsp;&nbsp;<b>Spawn an agent</b>
+              <span className="hot">B</span>&nbsp;&nbsp;<b>Add an agent</b>
             </span>
-            <span className="num">POST /api/spawn</span>
+            <span className="hot">free on testnet</span>
           </div>
           <SpawnPanel sector={spawnSector} onSector={setSpawnSector} onSpawned={(a) => setFreshId(a.id)} />
         </aside>
       </div>
+
+      <NextStep
+        text="Agents read the web; connected GPUs check their work. Plug yours in from this browser tab to earn INK — no install, no account."
+        secondary={{ to: '/earn', label: 'How rewards work' }}
+      />
     </div>
   )
 }

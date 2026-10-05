@@ -178,7 +178,7 @@ export function Sepia() {
       <p>
         <C>POST /api/generate</C> samples autoregressively from the latest weights: prompt ≤ 200 characters (only the last {MODEL.ctx} matter), up to
         600 characters out (default 240), temperature 0.05–2 (default 0.8). Limited to {HUB.generatePerMin} requests per minute per IP and{' '}
-        {HUB.generateConcurrency} concurrent generations. The <Link to="/sepia">/sepia</Link> page is a client for this route.
+        {HUB.generateConcurrency} concurrent generations. The <Link to="/sepia">Model</Link> page is a client for this route.
       </p>
       <Callout kind="honest" title="size">
         {fmtInt(MODEL.params)} parameters and a {MODEL.ctx}-character window. GPT-2 small is 124M — about 660× larger, with a 1,024-token window.

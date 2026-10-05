@@ -3,19 +3,37 @@ import type { ReactNode } from 'react'
 export type StageState = 'locked' | 'ready' | 'busy' | 'done'
 
 const STATE_LABEL: Record<StageState, string> = {
-  locked: 'locked',
+  locked: 'waiting',
   ready: 'ready',
   busy: 'working',
   done: 'done',
 }
 
-/** One numbered stage of the dive: big index, title, zone kicker, lock overlay. */
+/** Page section header: mono kicker, plain display title, optional one-line summary. */
+export function SecHead({ id, kicker, title, sub, children }: { id: string; kicker: string; title: string; sub?: ReactNode; children?: ReactNode }) {
+  return (
+    <header className="sec-head">
+      <p className="sec-k mono">
+        <span className="sec-i" aria-hidden="true">
+          ■
+        </span>
+        {kicker}
+      </p>
+      <h2 id={id} className="display">
+        {title}
+      </h2>
+      {sub && <p className="sec-sub">{sub}</p>}
+      {children}
+    </header>
+  )
+}
+
+/** One numbered step in Details: index, plain title, one-line kicker, state pill, lock note. */
 export function Stage({
   id,
   n,
   title,
   kicker,
-  depth,
   state,
   lockedNote,
   children,
@@ -24,7 +42,6 @@ export function Stage({
   n: string
   title: string
   kicker: string
-  depth: string
   state: StageState
   lockedNote?: string
   children: ReactNode
@@ -37,17 +54,11 @@ export function Stage({
           {n}
         </div>
         <div className="st-title">
-          <div className="st-kick mono">
-            <span className="st-depth">{depth}</span>
-            <span className="st-sep" aria-hidden="true">
-              /
-            </span>
-            <span>{kicker}</span>
-          </div>
-          <h2 id={`${id}-h`} className="display">
-            <span className="sr-only">Stage {n}: </span>
+          <h3 id={`${id}-h`} className="display">
+            <span className="sr-only">Step {n}: </span>
             {title}
-          </h2>
+          </h3>
+          <p className="st-kick">{kicker}</p>
         </div>
         <div className="st-state">
           <span className={`st-pill st-pill-${state}`}>
@@ -61,7 +72,7 @@ export function Stage({
           <span className="st-lock-i" aria-hidden="true">
             ▮
           </span>
-          <span>{lockedNote ?? 'locked — finish the stage above first'}</span>
+          <span>{lockedNote ?? 'waiting for the step above'}</span>
         </div>
       )}
       <div className="st-body" inert={locked}>

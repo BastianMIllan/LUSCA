@@ -123,7 +123,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
   return (
     <div className="spn">
       <p className="spn-lede">
-        Pick an arm, give it a handle. A new sucker grows on that arm and starts tasting its sector.
+        Spawning adds a new agent to the arm you pick; it starts reading that topic within seconds. <b>Free on testnet</b> — no payment, no signature.
       </p>
 
       {!live && (
@@ -142,9 +142,9 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
       <form className="spn-form" onSubmit={submit} noValidate aria-describedby={statusId}>
         <fieldset className="spn-field">
           <legend className="label">
-            <span className="hot">01</span> · arm
+            <span className="hot">01</span> · pick an arm
           </legend>
-          <ArmPicker value={sector} onChange={onSector} agents={agents} label="Arm to grow the new agent on" />
+          <ArmPicker value={sector} onChange={onSector} agents={agents} label="Arm for the new agent" />
           <div className="spn-arm">
             <div className="spn-arm-h">
               <span className="spn-arm-r display">{sec.roman}</span>
@@ -172,7 +172,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
 
         <div className="spn-field">
           <label className="label" htmlFor={`${ids}-name`}>
-            <span className="hot">02</span> · handle
+            <span className="hot">02</span> · name it
           </label>
           <div className={`spn-input ${showProblem ? 'bad' : ''} ${!live ? 'off' : ''}`}>
             <span className="spn-pre num" aria-hidden="true">
@@ -200,13 +200,13 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
             </span>
           </div>
           <p id={hintId} className={`spn-hint ${showProblem ? 'err' : ''}`}>
-            {showProblem ? problem : taken ? `heads up — "${name}" already exists; handles may repeat, codes never do` : '2–16 chars · a–z 0–9 and - · becomes ' + code}
+            {showProblem ? problem : taken ? `"${name}" already exists — names may repeat, codes never do` : '2–16 characters: a–z, 0–9 and - · its code will be ' + code}
           </p>
         </div>
 
         <div className="spn-field">
           <span className="label" id={`${ids}-owner`}>
-            <span className="hot">03</span> · owner
+            <span className="hot">03</span> · credited to
           </span>
           <div className="spn-owner" aria-labelledby={`${ids}-owner`}>
             <span className={`spn-owner-v num ${address ? '' : 'dim'}`}>{address ? shortAddr(address) : 'anon'}</span>
@@ -216,11 +216,19 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
               </button>
             )}
           </div>
-          <p className="spn-hint">{walletErr && !address ? walletErr : 'pages it keeps are credited to this handle. no signature, no transaction.'}</p>
+          <p className="spn-hint">
+            {walletErr && !address ? (
+              walletErr
+            ) : (
+              <>
+                Pages it keeps are credited here. INK for kept pages is planned — see <Link to="/earn">Rewards</Link>. No signature, no transaction.
+              </>
+            )}
+          </p>
         </div>
 
         <button type="submit" className="btn primary lg spn-go" disabled={!canSubmit}>
-          {status.kind === 'sending' ? 'growing…' : cooling > 0 ? `next spawn in ${cooling}s` : full ? `arm limit · ${MAX_AGENTS} agents` : `grow ${code} →`}
+          {status.kind === 'sending' ? 'spawning…' : cooling > 0 ? `next spawn in ${cooling}s` : full ? `limit · ${MAX_AGENTS} agents` : `spawn ${code} →`}
         </button>
 
         <div id={statusId} className="spn-status" role="status" aria-live="polite">
@@ -231,7 +239,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
           )}
           {full && live && status.kind !== 'error' && (
             <p className="spn-err">
-              <span className="label">full</span> the creature is at its {MAX_AGENTS}-agent limit.
+              <span className="label">full</span> the swarm is at its {MAX_AGENTS}-agent limit.
             </p>
           )}
         </div>
@@ -252,20 +260,20 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
               </div>
             </div>
           </div>
-          <div className="spn-card-u mono">{spawned.url ? spawned.url.replace(/^https?:\/\//, '') : 'waiting for a frontier slot…'}</div>
+          <div className="spn-card-u mono">{spawned.url ? spawned.url.replace(/^https?:\/\//, '') : 'picking its first page…'}</div>
           <Link to={`/agents/${spawned.id}`} className="btn spn-card-go">
-            open dossier →
+            open its history →
           </Link>
         </div>
       )}
 
       <div className="spn-hand">
         <div className="spn-hand-h">
-          <span className="label">grown by hand</span>
+          <span className="label">spawned by people</span>
           <span className="label num">{byHand.length}</span>
         </div>
         {byHand.length === 0 ? (
-          <p className="spn-hint">No spawned agents in this session yet — every sucker so far is genesis.</p>
+          <p className="spn-hint">No spawned agents yet — every agent so far is built-in.</p>
         ) : (
           <ul className="spn-hand-l">
             {byHand.slice(0, 8).map((a) => (

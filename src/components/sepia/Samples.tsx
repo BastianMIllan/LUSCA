@@ -115,8 +115,8 @@ function SampleHead({ count, oldestFirst, setOldestFirst }: { count: number; old
   return (
     <div className="panel-head">
       <span>
-        <span className="hot">D</span>&nbsp;&nbsp;<b>Samples</b>
-        <span className="lc-unit">&nbsp;&nbsp;{count} kept · T {HP.sampleTemp} · {HP.sampleLen} chars</span>
+        <span className="hot">B</span>&nbsp;&nbsp;<b>Its own writing</b>
+        <span className="lc-unit">&nbsp;&nbsp;written every {HP.sampleEvery} steps · {count} so far</span>
       </span>
       <span className="seg" role="group" aria-label="sample order">
         <button type="button" aria-pressed={!oldestFirst} className={!oldestFirst ? 'on' : ''} onClick={() => setOldestFirst(false)}>

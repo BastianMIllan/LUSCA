@@ -1,20 +1,20 @@
 import { useMemo } from 'react'
 import { useNeuron } from '@/lib/gpu'
 import type { NeuronHistoryPoint, NeuronStatus } from '@/lib/gpu'
-import { useSampled, useTween } from '@/lib/hooks'
-import { useWallet, shortAddr } from '@/lib/wallet'
+import { useSampled } from '@/lib/hooks'
+import { useWallet } from '@/lib/wallet'
 import { fmtInt } from '@/lib/format'
 import { Stage } from './Stage'
 import type { StageState } from './Stage'
-import { fmtFlop, fmtG, fmtInk, shortId } from './util'
+import { fmtFlop, fmtG, shortId } from './util'
 
 const STATUS_TEXT: Record<NeuronStatus, string> = {
   idle: 'idle',
-  detecting: 'probing',
+  detecting: 'detecting',
   unsupported: 'cpu only',
   benchmarking: 'measuring',
   ready: 'ready',
-  running: 'diving',
+  running: 'earning',
   paused: 'paused',
   error: 'error',
 }
@@ -43,10 +43,10 @@ function Throughput({ history, bench }: { history: NeuronHistoryPoint[]; bench: 
         <span>
           peak <b className="num">{fmtG(peak)}</b>
         </span>
-        <span className="tp-cap-r">eff. GFLOPS · last {pts.length} jobs</span>
+        <span className="tp-cap-r">speed per job · GFLOPS · last {pts.length} jobs</span>
       </figcaption>
       <div className="tp-plot">
-        <svg className="tp-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`Effective throughput over the last ${pts.length} jobs, latest ${fmtG(last)} GFLOPS`}>
+        <svg className="tp-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`Speed over the last ${pts.length} jobs, latest ${fmtG(last)} GFLOPS`}>
           {[0.25, 0.5, 0.75].map((f) => (
             <line key={f} x1="0" x2={W} y1={(H - 14) * f} y2={(H - 14) * f} className="tp-grid" vectorEffect="non-scaling-stroke" />
           ))}
@@ -68,14 +68,14 @@ function Throughput({ history, bench }: { history: NeuronHistoryPoint[]; bench: 
             />
           ))}
         </svg>
-        {pts.length === 0 && <div className="tp-empty mono">{bench > 0 ? 'throughput appears with the first job' : 'no jobs yet'}</div>}
+        {pts.length === 0 && <div className="tp-empty mono">{bench > 0 ? 'the chart starts with your first job' : 'no jobs yet'}</div>}
       </div>
       <div className="tp-legend mono" aria-hidden="true">
         <span>
-          <i className="tp-ok" /> verified
+          <i className="tp-ok" /> verified by server
         </span>
         <span>
-          <i className="tp-local" /> self-verified
+          <i className="tp-local" /> checked locally
         </span>
         <span>
           <i className="tp-bad" /> failed
@@ -115,19 +115,16 @@ export function DiveStage({ state }: { state: StageState }) {
   const verified = useNeuron((s) => s.verified)
   const failed = useNeuron((s) => s.failed)
   const flops = useNeuron((s) => s.flops)
-  const ink = useNeuron((s) => s.ink)
-  const inkLocal = useNeuron((s) => s.inkLocal)
   const lastJob = useNeuron((s) => s.lastJob)
   const history = useNeuron((s) => s.history)
   const log = useNeuron((s) => s.log)
   const keys = useMemo(() => logKeys(log), [log])
   const bench = useNeuron((s) => s.bench)
   const zone = useNeuron((s) => s.zone)
-  const boundWallet = useNeuron((s) => s.wallet)
   const neuronId = useNeuron((s) => s.neuronId)
   const backend = useNeuron((s) => s.backend)
   const { start, pause, resume, stop } = useNeuron.getState()
-  const wallet = useWallet()
+  const wallet = useWallet((s) => s.address)
   const conn = useSampled((s) => s.conn, 500)
 
   const running = status === 'running'
@@ -135,32 +132,46 @@ export function DiveStage({ state }: { state: StageState }) {
   const active = running || paused
   const liveConn = conn === 'live'
   const effMode = active ? mode : liveConn ? 'live' : 'local'
-  const inkShown = useTween(ink, 0.1)
-  const inkText = fmtInk(inkShown)
   const fl = fmtFlop(flops)
-  const verifiedInk = Math.max(0, ink - inkLocal)
 
-  const onStart = () => void start({ wallet: wallet.address })
+  const onStart = () => void start({ wallet })
 
   return (
-    <Stage id="dive" n="04" title="Dive" depth="ABYSSO · 4,000–6,000 m" kicker="put it to work" state={state} lockedNote="locked — measure your GPU in 02 first">
+    <Stage
+      id="dive"
+      n="4"
+      title="Verified jobs"
+      kicker="The work your GPU does, and how each result is checked before INK is paid."
+      state={state}
+      lockedNote="waiting for step 2 · the benchmark"
+    >
       <div className="nd-grid dive-grid">
         <div className="nd-cell dive-ctl">
           <div className="panel-head">
             <span>
-              <span className="hot">A</span>&nbsp;&nbsp;<b>Controls</b>
+              <span className="hot">A</span>&nbsp;&nbsp;<b>How a job works</b>
             </span>
-            <span className="nd-meta">{backend === 'cpu' ? 'cpu backend' : 'webgpu backend'}</span>
+            <span className="nd-meta">{backend === 'cpu' ? 'cpu path' : 'webgpu'}</span>
           </div>
           <div className="dc-body">
-            <p className="dc-what">
-              <b>The work:</b> semantic near-duplicate detection — your GPU compares new pages against the corpus; the server re-checks 4 random rows of
-              every job; pass = INK.
-            </p>
+            <ol className="dc-how">
+              <li>
+                <span className="mono">1</span>
+                <span>LUSCA sends a batch of newly collected pages, plus pages it already kept.</span>
+              </li>
+              <li>
+                <span className="mono">2</span>
+                <span>Your GPU finds each new page’s closest match, so duplicates can be dropped.</span>
+              </li>
+              <li>
+                <span className="mono">3</span>
+                <span>The server re-checks 4 random rows. If they match, the job is verified and you earn INK.</span>
+              </li>
+            </ol>
             <div className="nd-actions dc-btns">
               {!active && (
                 <button type="button" className="btn primary lg" onClick={onStart} disabled={status === 'benchmarking' || state === 'locked'}>
-                  {jobs > 0 ? 'resume dive' : 'start dive'} <span aria-hidden="true">↓</span>
+                  {jobs > 0 ? 'start again' : 'start verified jobs'}
                 </button>
               )}
               {running && (
@@ -179,54 +190,31 @@ export function DiveStage({ state }: { state: StageState }) {
                 </button>
               )}
             </div>
-            <div className="dc-wallet">
-              <span className="label">ink goes to</span>
-              {active ? (
-                <span className="mono dc-addr">{boundWallet ? shortAddr(boundWallet) : 'this device'}</span>
-              ) : wallet.address ? (
-                <span className="mono dc-addr">{shortAddr(wallet.address)}</span>
-              ) : (
-                <span className="mono dc-addr dim">this device</span>
-              )}
-              {!wallet.address && wallet.available && (
-                <button type="button" className="btn ghost dc-wbtn" onClick={() => void wallet.connect()} disabled={wallet.connecting}>
-                  {wallet.connecting ? 'linking…' : 'connect wallet'}
-                </button>
-              )}
-            </div>
-            <p className="dc-fine">
-              {wallet.address
-                ? active && boundWallet !== wallet.address
-                  ? 'wallet changed — it binds on the next start.'
-                  : 'address only. LUSCA never asks for a signature or a transaction.'
-                : 'INK tracked to this device. Connect a Solana wallet any time; it binds on the next start.'}
-            </p>
             <div className={`dc-mode dc-mode-${effMode}`} role="status">
               <div className="dc-mode-h mono">
                 <span className={`led ${effMode === 'live' ? 'on pulse' : 'white'}`} aria-hidden="true" />
-                {effMode === 'live' ? 'live · server-verified' : 'local · self-verified'}
+                {effMode === 'live' ? 'live · checked by the server' : 'offline · local estimate'}
               </div>
               <p>
                 {effMode === 'live'
-                  ? 'Jobs come from the coordinator. Every result is spot-checked on its CPU before INK is written to the ledger.'
-                  : `No coordinator (${conn === 'replay' ? 'replay' : conn === 'offline' ? 'sim feed' : 'linking'}). Real jobs are built from crawled text in this tab and checked on 4 rows here. INK shown is an unverified estimate — it is not ledgered.`}
+                  ? 'Jobs come from the LUSCA server, which re-checks every result before it writes INK to the ledger.'
+                  : `The server is unreachable (${conn === 'replay' ? 'replay mode' : conn === 'offline' ? 'demo feed' : 'connecting'}). Jobs are built from pages in this tab and checked here. INK shown is an estimate and is not saved.`}
               </p>
             </div>
-            <p className="dc-fine">Keeps working while you browse LUSCA. Pauses when the tab is hidden.</p>
           </div>
         </div>
 
         <div className="nd-cell dive-live">
           <div className="panel-head">
             <span>
-              <span className="hot">B</span>&nbsp;&nbsp;<b>Neuron</b>
+              <span className="hot">B</span>&nbsp;&nbsp;<b>Job stats</b>
             </span>
             <span className="nd-meta">
-              {neuronId ? `id ${shortId(neuronId)}` : 'unregistered'} · {zone ?? '—'} · {bench ? `${fmtG(bench.gflops)} GFLOPS` : '—'}
+              {neuronId ? `id ${shortId(neuronId)}` : 'not registered'} · {zone ?? '—'} · {bench ? `${fmtG(bench.gflops)} GFLOPS` : '—'}
             </span>
           </div>
           <div className="dl-tiles">
-            <div className="dt dt-status">
+            <div className="dt">
               <div className="label">status</div>
               <div className="dt-v dt-st">
                 <span className={`led ${running ? 'on pulse' : paused ? 'white pulse' : status === 'error' ? '' : 'white'}`} aria-hidden="true" />
@@ -234,11 +222,7 @@ export function DiveStage({ state }: { state: StageState }) {
               </div>
             </div>
             <div className="dt">
-              <div className="label">mode</div>
-              <div className="dt-v dt-mode">{effMode}</div>
-            </div>
-            <div className="dt">
-              <div className="label">jobs</div>
+              <div className="label">jobs done</div>
               <div className="dt-v num">{fmtInt(jobs)}</div>
             </div>
             <div className="dt">
@@ -250,6 +234,10 @@ export function DiveStage({ state }: { state: StageState }) {
               <div className={`dt-v num ${failed > 0 ? 'dt-err' : ''}`}>{fmtInt(failed)}</div>
             </div>
             <div className="dt">
+              <div className="label">mode</div>
+              <div className="dt-v dt-mode">{effMode}</div>
+            </div>
+            <div className="dt">
               <div className="label">total work</div>
               <div className="dt-v num">
                 {fl.v}
@@ -257,22 +245,14 @@ export function DiveStage({ state }: { state: StageState }) {
               </div>
             </div>
             <div className="dt">
-              <div className="label">eff. gflops</div>
+              <div className="label">last job speed</div>
               <div className="dt-v num">{lastJob ? fmtG(lastJob.gflopsEff) : '—'}</div>
+              <div className="dt-sub mono">{lastJob ? 'GFLOPS, effective' : ''}</div>
             </div>
             <div className="dt">
-              <div className="label">last job</div>
+              <div className="label">last job size</div>
               <div className="dt-v num dt-sm">{lastJob ? `${lastJob.rows}×${lastJob.cols}×${lastJob.dim}` : '—'}</div>
               <div className="dt-sub mono">{lastJob ? `${lastJob.ms.toFixed(lastJob.ms < 10 ? 1 : 0)} ms` : ''}</div>
-            </div>
-            <div className="dt dt-ink">
-              <div className="label">ink earned</div>
-              <div className="dt-ink-v num" style={{ ['--chars' as string]: Math.max(4, inkText.length) }}>
-                {inkText}
-              </div>
-              <div className="dt-sub mono">
-                {inkLocal > 0 ? `${fmtInk(verifiedInk)} verified · ${fmtInk(inkLocal)} local est.` : ink > 0 ? 'server-verified · testnet points' : 'testnet points · not money'}
-              </div>
             </div>
           </div>
           <Throughput history={history} bench={bench?.gflops ?? 0} />
@@ -289,7 +269,7 @@ export function DiveStage({ state }: { state: StageState }) {
                   </li>
                 ))
               ) : (
-                <li className="dimmer">the log fills when the neuron runs.</li>
+                <li className="dimmer">the log fills once you start.</li>
               )}
             </ol>
           </div>

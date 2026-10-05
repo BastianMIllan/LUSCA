@@ -2,8 +2,16 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { CRAWL, MODEL, NEURON } from '../facts'
 import { C, H3 } from '../ui'
+import { TERMS, TERM_ORDER } from '../glossary'
 
 const FAQ: [string, ReactNode][] = [
+  [
+    'How do I start earning?',
+    <>
+      Open <Link to="/node">Start earning</Link> in a browser with WebGPU and follow the steps. LUSCA detects your GPU, runs a 10-second benchmark that
+      sets your tier, then sends it jobs. Every job the server checks and accepts earns INK. No install, no account, no signature.
+    </>,
+  ],
   [
     'Is it really crawling?',
     <>
@@ -43,8 +51,8 @@ const FAQ: [string, ReactNode][] = [
   [
     'Can my laptop be a neuron?',
     <>
-      Yes. Open <Link to="/node">/node</Link> in a browser with WebGPU. Integrated GPUs typically benchmark into EPI; without WebGPU the CPU fallback
-      does the same jobs, slower. The loop pauses when the tab is hidden.
+      Yes. Open <Link to="/node">Start earning</Link> in a browser with WebGPU. Integrated GPUs usually land in the EPI tier; without WebGPU the CPU
+      fallback does the same jobs, slower. The loop pauses when the tab is hidden.
     </>,
   ],
   [
@@ -104,17 +112,16 @@ const FAQ: [string, ReactNode][] = [
   ],
 ]
 
-const GLOSSARY: [string, ReactNode][] = [
-  ['arm', 'One of eight sectors of the crypto web (I Governance … VIII Chronicle), with its own seeds, host rules and prior.'],
-  ['agent', 'An autonomous crawl loop living on an arm; also called a sucker. Seeks, fetches, parses, tastes, dedupes, stores.'],
-  ['taste', <>The crawler’s relevance score in [0, 1]: weighted lexicon hits per 1000 words blended with the host prior. Kept at ≥ {CRAWL.acceptScore}.</>],
+// Plain terms first (the same wording every page uses), then the technical vocabulary.
+const PLAIN: [string, ReactNode][] = TERM_ORDER.map((k) => [TERMS[k].term, TERMS[k].def])
+
+const TECHNICAL: [string, ReactNode][] = [
+  ['zone', 'The name the code and API use for a tier (ZONES in shared/protocol.ts). Sets job size and the INK multiplier: +15% per tier.'],
+  ['INK rate', '1 INK per 100 MFLOP of checked work, +15% per tier, at least 0.01 per accepted job.'],
+  ['sucker', 'Another name for an agent, from the octopus metaphor.'],
   ['frontier', 'The queue of URLs to visit: one max-heap per host per arm, ordered by link priority, capped at 60,000.'],
-  ['host prior', 'A fixed per-arm number (0.60–0.90) for seed hosts; 0.50 for admitted hosts. 25% of taste, 20% of link priority.'],
+  ['host prior', 'A fixed per-arm number (0.60–0.90) for seed hosts; 0.50 for admitted hosts. 25% of the taste score, 20% of link priority.'],
   ['mantle', 'The central process: hub, frontier, coordinator and ledger.'],
-  ['SEPIA', 'The model trained on what the arms accept. SEPIA-0 is live (char-MLP); SEPIA-1 and -2 are roadmap.'],
-  ['INK', 'Testnet points for verified neuron work. 1 per 100 MFLOP verified, +15% per zone. Not a token.'],
-  ['neuron', 'A browser tab or desktop process that runs similarity jobs for the coordinator.'],
-  ['zone', 'GPU tier from the matmul benchmark: EPI, MESO, BATHY, ABYSSO, HADAL. Sets job size and the INK multiplier.'],
   ['spot-check', 'Re-computing 4 random rows of a neuron’s result on the CPU before crediting INK.'],
   ['simhash', 'A 64-bit fingerprint of a page’s word 3-shingles. Within 3 bits = near-duplicate.'],
   ['replay', 'A recorded real session the client plays when no server is reachable. Labelled REPLAY.'],
@@ -124,7 +131,29 @@ const GLOSSARY: [string, ReactNode][] = [
 export function Faq() {
   return (
     <>
-      <H3 id="faq-questions" n="11.1">
+      <H3 id="faq-glossary" n="11.1">
+        Glossary
+      </H3>
+      <p>The seven terms every page uses, in plain words:</p>
+      <dl className="dgloss dgloss-plain">
+        {PLAIN.map(([k, v]) => (
+          <div className="dgloss-row" key={k}>
+            <dt className="mono">{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <p>Technical vocabulary used in this manual and the code:</p>
+      <dl className="dgloss">
+        {TECHNICAL.map(([k, v]) => (
+          <div className="dgloss-row" key={k}>
+            <dt className="mono">{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <H3 id="faq-questions" n="11.2">
         Questions
       </H3>
       <dl className="dfaq">
@@ -135,18 +164,6 @@ export function Faq() {
               {q}
             </dt>
             <dd>{a}</dd>
-          </div>
-        ))}
-      </dl>
-
-      <H3 id="faq-glossary" n="11.2">
-        Glossary
-      </H3>
-      <dl className="dgloss">
-        {GLOSSARY.map(([k, v]) => (
-          <div className="dgloss-row" key={k}>
-            <dt className="mono">{k}</dt>
-            <dd>{v}</dd>
           </div>
         ))}
       </dl>

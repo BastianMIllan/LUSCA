@@ -10,7 +10,7 @@ const MAP: [string, string, string, string][] = [
   ['mantle', 'coordinator + hub', 'The central process: frontier, politeness tables, neuron jobs, the INK ledger and the socket that fans events out.', 'server/index.ts · server/http.ts · server/neurons/'],
   ['ink · sepia', 'SEPIA', 'The language model trained on what the arms bring back. Sepia is cephalopod ink.', 'server/trainer/'],
   ['neurons', 'GPUs', 'Browser tabs (WebGPU) or desktop processes that do verifiable work for the crawl and receive INK.', 'src/lib/gpu/ · server/neurons/'],
-  ['depth', 'zones', 'GPU tiers from a matmul benchmark, named after ocean layers: EPI · MESO · BATHY · ABYSSO · HADAL.', 'ZONES in shared/protocol.ts'],
+  ['depth', 'tiers (zones)', 'GPU classes from a 10-second matmul benchmark, named after ocean layers: EPI · MESO · BATHY · ABYSSO · HADAL.', 'ZONES in shared/protocol.ts'],
 ]
 
 type Status = 'live' | 'next' | 'research'
@@ -38,7 +38,7 @@ export function Overview() {
       <p>
         Users can attach a GPU from a browser tab. It does real side work for the crawl — semantic near-duplicate search over page vectors — and the
         coordinator re-computes part of every answer on the CPU before it credits <b>INK</b>, a testnet points balance. Every fetch, score, rejection,
-        training step and verdict is broadcast as it happens. The observatory animates nothing that did not happen.
+        training step and verdict is broadcast as it happens. The Live page animates nothing that did not happen.
       </p>
 
       <H3 id="overview-octopus" n="0.1">

@@ -8,12 +8,12 @@ export const WORKING: ReadonlySet<AgentState> = new Set<AgentState>(['seek', 'fe
 
 /** Pipeline order, used for the state ladder and for sorting by state. */
 export const LADDER: { key: AgentState; label: string; hint: string }[] = [
-  { key: 'seek', label: 'SEEK', hint: 'pick next url' },
-  { key: 'fetch', label: 'FETCH', hint: 'http get' },
-  { key: 'parse', label: 'PARSE', hint: 'text + links' },
-  { key: 'taste', label: 'TASTE', hint: 'relevance' },
-  { key: 'dedupe', label: 'DEDUPE', hint: 'simhash' },
-  { key: 'store', label: 'STORE', hint: 'tokenize' },
+  { key: 'seek', label: 'SEEK', hint: 'pick a link' },
+  { key: 'fetch', label: 'FETCH', hint: 'download' },
+  { key: 'parse', label: 'PARSE', hint: 'read text' },
+  { key: 'taste', label: 'TASTE', hint: 'score 0–1' },
+  { key: 'dedupe', label: 'DEDUPE', hint: 'skip copies' },
+  { key: 'store', label: 'STORE', hint: 'keep it' },
 ]
 
 export const STAGE: Record<AgentState, number> = {

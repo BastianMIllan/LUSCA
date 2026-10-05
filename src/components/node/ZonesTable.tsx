@@ -1,33 +1,34 @@
 import { ZONES } from '@shared/protocol'
 import { useNeuron } from '@/lib/gpu'
+import { SecHead } from './Stage'
 
 export function ZonesTable() {
   const zone = useNeuron((s) => s.zone)
   return (
-    <section className="nd-sec" aria-labelledby="zones-h">
-      <header className="sec-head">
-        <p className="sec-k mono">
-          <span className="sec-i">07 /</span> the reference — five depths, set by measured fp32 GFLOPS
-        </p>
-        <h2 id="zones-h" className="display">
-          Zones
-        </h2>
-      </header>
-      <div className="zt-wrap" tabIndex={0} role="region" aria-label="Zones reference table">
+    <section id="tiers" className="nd-sec" aria-labelledby="zones-h">
+      <SecHead
+        id="zones-h"
+        kicker="reference"
+        title="GPU tiers"
+        sub="Set by your benchmark score. Deeper tier = bigger jobs + a bigger INK bonus. Named after ocean depths."
+      />
+      <div className="zt-wrap" tabIndex={0} role="region" aria-label="GPU tiers table">
         <table className="zt">
           <thead>
             <tr>
-              <th scope="col">zone</th>
+              <th scope="col">tier</th>
               <th scope="col" className="zt-name">
-                name
+                ocean zone
               </th>
-              <th scope="col">depth</th>
               <th scope="col" className="r">
-                min gflops
+                min score (gflops)
               </th>
-              <th scope="col">vram guidance</th>
+              <th scope="col">typical gpu memory</th>
+              <th scope="col" className="r zt-job">
+                job size
+              </th>
               <th scope="col" className="r">
-                ink / gflop
+                ink bonus
               </th>
             </tr>
           </thead>
@@ -38,19 +39,19 @@ export function ZonesTable() {
                   {z.zone}
                   {z.zone === zone && <span className="tag hot zt-tag">you</span>}
                 </th>
-                <td className="mono zt-name">{z.name}</td>
-                <td className="mono">{z.depth}</td>
+                <td className="mono zt-name">
+                  {z.name} · {z.depth}
+                </td>
                 <td className="r num">{z.minGflops.toLocaleString('en-US')}</td>
                 <td className="mono">{z.vram}</td>
+                <td className="r num zt-job">{z.job}</td>
                 <td className="r num zt-w">×{z.bonus.toFixed(2)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="zt-foot mono">
-        jobs grow 4× in FLOPs per zone · INK is paid per verified GFLOP with a +15% bonus per zone · INK is testnet points, not money
-      </p>
+      <p className="zt-foot mono">each tier down: 4× bigger jobs and +15% INK per verified job · INK is testnet points, not money</p>
     </section>
   )
 }

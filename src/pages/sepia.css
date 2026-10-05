@@ -2,7 +2,7 @@
 
 .sp {
   --sp-g: clamp(16px, 2.4vw, 40px);
-  padding-bottom: 96px;
+  --pk-g: var(--sp-g);
   min-width: 0;
 }
 
@@ -136,15 +136,24 @@
 .sp-dash {
   color: var(--hot);
 }
-.sp-kicker {
-  margin-top: clamp(14px, 2vw, 24px);
-  font-size: clamp(var(--t-sm), 1.3vw, var(--t-lg));
-  letter-spacing: 0.02em;
+.sp-lede {
+  max-width: 52ch;
+  margin-top: clamp(18px, 2.2vw, 28px);
+  font-size: clamp(var(--t-md), 1.3vw, 19px);
+  line-height: 1.5;
   color: var(--fg-1);
 }
-.sp-kicker::before {
-  content: '— ';
-  color: var(--fg-3);
+.sp-otp {
+  margin-top: 18px;
+}
+.sp-terms {
+  border-top: 0;
+}
+.sp-sub {
+  margin-top: 16px;
+}
+.sp-next {
+  margin-top: clamp(56px, 6vw, 96px);
 }
 
 .sp-hero-r {
@@ -252,8 +261,8 @@
 }
 .sp-sh {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 420px);
-  grid-template-areas: 'i t k';
+  grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
+  grid-template-areas: 't k';
   align-items: end;
   column-gap: 18px;
   row-gap: 10px;
@@ -261,26 +270,16 @@
   margin-bottom: 20px;
   border-bottom: 1px solid var(--line-2);
 }
-.sp-sh-i {
-  grid-area: i;
-  align-self: start;
-  font-size: var(--t-sm);
-  letter-spacing: 0.08em;
-  color: var(--fg-3);
-  padding-top: 4px;
-}
 .sp-sh-t {
   grid-area: t;
-  font-size: clamp(34px, 5.2vw, 84px);
+  font-size: clamp(30px, 4vw, 64px);
   min-width: 0;
 }
 .sp-sh-k {
   grid-area: k;
-  font-size: var(--t-xs);
-  line-height: 1.6;
-  color: var(--fg-2);
-  letter-spacing: 0.02em;
-  text-align: right;
+  font-size: var(--t-md);
+  line-height: 1.55;
+  color: var(--fg-1);
 }
 
 /* ─── loss chart ─────────────────────────────────── */
@@ -1831,12 +1830,11 @@
     max-width: 560px;
   }
   .sp-sh {
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas: 'i t' '. k';
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 't' 'k';
   }
   .sp-sh-k {
-    text-align: left;
-    max-width: 60ch;
+    max-width: 64ch;
   }
   .tk {
     grid-template-columns: minmax(0, 1fr);
@@ -1894,8 +1892,6 @@
     font-size: 44px;
   }
   .sp-sh {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'i' 't' 'k';
     row-gap: 8px;
   }
 
