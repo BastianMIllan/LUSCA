@@ -184,7 +184,7 @@ for (const [key, e] of LEX) {
 const CORE_KEYS = new Set(CORE_LABELS.map(normPhrase))
 for (const e of LEX.values()) e.core = CORE_KEYS.has(normPhrase(e.label))
 
-/** Core labels missing from the lexicon (should be empty; checked by server/crawler/_taste.ts). */
+/** Core labels missing from the lexicon (should be empty; checked by server/ingest/_taste.ts). */
 export const CORE_MISSING = [...CORE_KEYS].filter((k) => !LEX.has(k))
 
 export const LEXICON_SIZE = LEX.size

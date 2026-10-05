@@ -16,7 +16,8 @@ Teenage Engineering manual, lidar scan. Not "crypto neon". Not glassmorphism. No
 - **Zones** (GPU tiers by benchmark): EPI · MESO · BATHY · ABYSSO · HADAL (`ZONES` in
   `shared/protocol.ts`).
 - Voice: terse, lowercase-friendly, precise, a little dry. Numbers over adjectives. Never hype.
-  Never promise money. INK is testnet points.
+  Never promise amounts. INK is points for verified GPU work; each payout period the payout pool
+  is split by INK and paid in SOL to verified wallets.
 
 ## Tokens (`src/styles/tokens.css` — always use the variables)
 - Surfaces `--bg #050505`, `--bg-1..4`. Hairlines `--line..--line-4`. Text (bone) `--fg #ecebe6`,

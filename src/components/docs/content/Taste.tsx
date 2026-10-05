@@ -105,13 +105,13 @@ export function Taste() {
           . The fused form (<C>eip4844</C>) is recognized for EIP, ERC, BIP and SIMD only.
         </li>
       </ul>
-      <Src path="server/crawler/lexicon.ts" />
+      <Src path="server/ingest/lexicon.ts" />
 
       <H3 id="taste-formula" n="5.2">
         The score
       </H3>
       <Formula
-        label="taste(text, hostPrior) — server/crawler/lexicon.ts"
+        label="taste(text, hostPrior) — server/ingest/lexicon.ts"
         rows={[
           ['cap', 'max(4, words / 250)', 'per-term count cap'],
           ['weighted', 'Σ weight(t) · min(count(t), cap)', 'over matched terms t'],
@@ -279,7 +279,7 @@ export function Taste() {
         one max-heap per host per arm; an agent pops the best URL among hosts that are ready right now.
       </p>
       <Formula
-        label="enqueueLinks() — server/crawler/crawler.ts"
+        label="enqueueLinks() — server/ingest/pipeline.ts"
         rows={[
           ['anchorW', 'hits(anchor text) + 0.6 · hits(path words)', 'each term counted once'],
           ['anchorScore', '1 − e^(−anchorW / 1.2)', ''],

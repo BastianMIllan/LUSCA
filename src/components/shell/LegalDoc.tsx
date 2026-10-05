@@ -1,5 +1,5 @@
 // Layout shared by /privacy and /terms (styles: src/pages/legal.css, imported by
-// both pages). Testnet drafts: every page carries the "not legal advice" notice.
+// both pages). Every page carries the plain-language / change-notice note.
 import { useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import { LEGAL } from './Shell'
@@ -50,8 +50,8 @@ export function LegalDoc({ doc, title, kicker, revised, facts, sections }: Props
     <article className="legal" aria-labelledby="lg-title">
       <header className="lg-strip mono">
         <span className="lg-strip-l">
-          <span className="tag hot">testnet draft</span>
-          <span className="lg-strip-t">not legal advice</span>
+          <span className="tag hot">{doc}</span>
+          <span className="lg-strip-t">plain-language terms</span>
         </span>
         <span className="lg-strip-r">
           lusca/legal/{doc} · rev {revised}
@@ -61,7 +61,7 @@ export function LegalDoc({ doc, title, kicker, revised, facts, sections }: Props
       <div className="lg-head grid-bg">
         <div className="lg-head-main">
           <span className="label">
-            <span className="hot">{me?.n}</span>&nbsp;&nbsp;/ legal · testnet 0.1
+            <span className="hot">{me?.n}</span>&nbsp;&nbsp;/ legal
           </span>
           <h1 id="lg-title" className="display lg-title">
             {title}
@@ -89,8 +89,9 @@ export function LegalDoc({ doc, title, kicker, revised, facts, sections }: Props
 
       <aside className="lg-draft hatch" role="note">
         <p>
-          <b>Testnet draft — not legal advice.</b> This is a plain-language description of how the LUSCA testnet behaves today, written by the
-          project, not by a lawyer. It may change as the software changes; the revision date above shows the latest version.
+          <b>Plain-language document.</b> It describes how LUSCA works today. Payout parameters (schedule, pool size, caps, minimums) may
+          change; changes are announced on the <Link to="/earn">Rewards</Link> page before they apply. The revision date above shows the latest
+          version of this page.
         </p>
       </aside>
 
@@ -129,9 +130,9 @@ export function LegalDoc({ doc, title, kicker, revised, facts, sections }: Props
               </Link>
             )}
             <Link to="/docs/ethics" className="lg-foot-a">
-              <span className="dim">docs</span> crawler ethics <span aria-hidden="true">→</span>
+              <span className="dim">docs</span> data ethics <span aria-hidden="true">→</span>
             </Link>
-            <span className="lg-foot-rev dim">rev {revised} · testnet draft · not legal advice</span>
+            <span className="lg-foot-rev dim">rev {revised}</span>
           </footer>
         </div>
       </div>
@@ -140,12 +141,11 @@ export function LegalDoc({ doc, title, kicker, revised, facts, sections }: Props
 }
 
 // The operator's contact comes from the server (GET /api/bot, env LUSCA_BOT_CONTACT): the
-// same address LuscaBot sends in its user-agent, so one setting covers both. Static builds
-// and servers without a contact keep the README line.
+// same address LuscaBot sends in its user-agent, so one setting covers both. Servers without a
+// contact show a neutral line; no address is ever invented here.
 let botContact: Promise<string | null> | null = null
 
 function loadBotContact(): Promise<string | null> {
-  if (import.meta.env.VITE_STATIC === '1') return Promise.resolve(null)
   botContact ??= fetch('/api/bot', { headers: { Accept: 'application/json' } })
     .then((r) => (r.ok ? (r.json() as Promise<{ contact?: unknown }>) : null))
     .then((j) => (j && typeof j.contact === 'string' && j.contact.trim() ? j.contact.trim().slice(0, 160) : null))
@@ -163,7 +163,7 @@ function contactHref(c: string): string | null {
   return /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/.test(mail) ? `mailto:${mail}` : null
 }
 
-/** The one contact line both pages share ("Contact: see the repository's README." until a contact is configured). */
+/** The one contact line both pages share (a neutral line until the operator configures a contact). */
 export function LegalContact() {
   const [contact, setContact] = useState<string | null>(null)
   useEffect(() => {
@@ -183,7 +183,7 @@ export function LegalContact() {
           Contact: {href ? <a href={href} rel="noopener noreferrer">{contact.replace(/^mailto:/i, '')}</a> : contact}.
         </b>
       ) : (
-        <b>{"Contact: see the repository's README."}</b>
+        <b>Contact: not yet published by this server’s operator.</b>
       )}{' '}
       Use it for questions, for removal requests about your ledger entries, and for site owners who want pages taken out of the dataset.
     </p>

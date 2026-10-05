@@ -1,5 +1,5 @@
-/* ─── /privacy · /terms — testnet legal drafts ─────────────
-   strip · display head + doc switch · fact strip · draft notice ·
+/* ─── /privacy · /terms — legal documents ─────────────
+   strip · display head + doc switch · fact strip · change notice ·
    sticky index | numbered sections (prose measure ~70ch). */
 
 .legal {
@@ -126,7 +126,7 @@
   color: var(--fg);
 }
 
-/* ─── draft notice ──────────────────────────────── */
+/* ─── change notice ──────────────────────────────── */
 .lg-draft {
   padding: 16px var(--gutter);
   border-bottom: 1px solid var(--line-2);

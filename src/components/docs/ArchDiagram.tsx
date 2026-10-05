@@ -58,10 +58,10 @@ export function ArchDiagram() {
         <svg viewBox="0 0 1040 590" className="adiag-svg" role="img" aria-labelledby="adiag-title adiag-desc">
           <title id="adiag-title">LUSCA architecture</title>
           <desc id="adiag-desc">
-            Crawler agents fetch from the web and exchange URLs with the frontier. Accepted pages are appended to dataset.jsonl and streamed to the
+            Data agents fetch from the web and exchange URLs with the frontier. Accepted pages are appended to dataset.jsonl and streamed to the
             trainer worker. The coordinator builds jobs from page vectors, sends them to neurons over the WebSocket, verifies results and reports
-            duplicates back to the crawler. All modules emit events to the hub, which fans them out to clients. Clients replay a recorded session when no
-            server is reachable.
+            duplicates back to the ingest pipeline. All modules emit events to the hub, which fans them out to clients. The payout engine closes each
+            payout period, splits the pool by INK and sends SOL to verified wallets.
           </desc>
           <defs>
             <marker id="docs-arr" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -94,10 +94,10 @@ export function ArchDiagram() {
               A
             </text>
             <text x={274} y={55} className="ad-t">
-              CRAWLER
+              AGENTS · INGEST
             </text>
             <text x={600} y={55} className="ad-m" textAnchor="end">
-              server/crawler
+              server/ingest
             </text>
 
             <rect x={266} y={76} width={140} height={66} className="ad-sub" />
@@ -217,22 +217,22 @@ export function ArchDiagram() {
             <rect x={670} y={480} width={160} height={22} className="ad-headbg" />
             <line x1={670} y1={502} x2={830} y2={502} className="ad-sep" />
             <text x={680} y={495} className="ad-i">
-              R
+              P
             </text>
             <text x={694} y={495} className="ad-t">
-              REPLAY
+              PAYOUTS
             </text>
             <text x={820} y={495} className="ad-m" textAnchor="end">
-              client
+              server/payouts
             </text>
             <text x={680} y={520} className="ad-s">
-              public/replay/
+              period close · split by INK
             </text>
             <text x={680} y={535} className="ad-s">
-              session.json
+              SOL → verified wallets
             </text>
             <text x={680} y={550} className="ad-s">
-              absent → SIM feed
+              LUSCA_PAYOUTS off|dryrun|live
             </text>
           </g>
           <Box x={880} y={480} w={140} h={90} i="K" title="clients" lines={['observatory · node', 'agents · sepia', 'docs (this page)']} />
@@ -300,7 +300,7 @@ export function ArchDiagram() {
           <Label x={745} y={413}>
             emit · neurons · ink · job (direct)
           </Label>
-          {/* H → K, R ⇢ K */}
+          {/* H → K, P ⇢ K */}
           <path d="M950,440 L950,480" className="ad-l" markerEnd="url(#docs-arr)" />
           <Label x={958} y={464} anchor="start">
             ws / http

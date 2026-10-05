@@ -19,12 +19,12 @@ export function Roadmap() {
       tag: 'LIVE',
       line: 'char-MLP · trains as it reads',
       rows: [
-        ['params', model.params ? fmtInt(model.params) : '~187k'],
+        ['params', model.params ? fmtInt(model.params) : '—'],
         ['data', 'every page the agents keep'],
         ['compute', 'CPU · one worker on the coordinator'],
         ['state', model.step ? `step ${fmtInt(model.step)} · loss ${fmtLoss(model.loss, 2)}` : 'waiting for corpus'],
       ],
-      body: 'proof the loop closes: crawl → clean → train → sample, continuously, in public. it babbles, and that is the point — you can watch the babble get better.',
+      body: 'Validates the full pipeline end to end: fetch → clean → train → sample, continuously and in public. Output quality is low by design at this size; the loss curve shows progress.',
     },
     {
       name: 'SEPIA-1',
@@ -86,7 +86,7 @@ export function Roadmap() {
         ))}
       </ol>
       <div className="rm-foot">
-        <p className="mono">no dates. each stage ships when the previous one's loss curve says it should. INK is testnet points, not a stake in any model.</p>
+        <p className="mono">No dates. Each stage starts when the previous stage's loss curve justifies it. INK is points for verified GPU work, not a stake in any model.</p>
       </div>
     </div>
   )

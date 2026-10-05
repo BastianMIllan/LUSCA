@@ -16,10 +16,13 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
 import type { ClientMsg, Hello, ModelInfo, SectorInfo, ServerMsg, Stats } from '../shared/protocol.ts'
 import { SECTORS } from '../shared/sectors.ts'
+import type { PayoutsOverview, WalletPayouts } from '../shared/payouts.ts'
+import { isSolanaAddress } from '../shared/base58.ts'
+import type { Auth } from './auth/auth.ts'
 import { SPAWN_TTL_MS, type CoordinatorApi, type CrawlerApi, type Emit, type NeuronConn, type TrainerApi } from './contracts.ts'
 import type { LuscaCoordinator } from './neurons/coordinator.ts'
-import { parseV6 } from './crawler/netguard.ts'
-import { BOT_CONTACT, BOT_FROM, ROBOTS_UA, USER_AGENT } from './crawler/util.ts'
+import { parseV6 } from './ingest/netguard.ts'
+import { BOT_CONTACT, BOT_FROM, ROBOTS_UA, USER_AGENT } from './ingest/util.ts'
 
 /** GET /api/bot: who LuscaBot is and where site owners reach its operator (env LUSCA_BOT_CONTACT). */
 const BOT_INFO = { userAgent: USER_AGENT, robotsToken: ROBOTS_UA, contact: BOT_CONTACT || null, from: BOT_FROM }
@@ -69,10 +72,20 @@ function safe<T>(key: string, fn: () => T, fallback: T): T {
 
 export type HubCoordinator = CoordinatorApi & Partial<Pick<LuscaCoordinator, 'ledger' | 'balance'>>
 
+/** Read side of the payout engine (server/payouts). */
+export interface HubPayouts {
+  overview(): PayoutsOverview
+  wallet(address: string): WalletPayouts
+}
+
 export interface Modules {
   crawler: CrawlerApi
   trainer: TrainerApi
   coordinator: HubCoordinator
+  /** Wallet sign-in (server/auth). Without it /api/auth/* answers 503. */
+  auth?: Pick<Auth, 'issueNonce' | 'verify'>
+  /** Payout engine. Without it /api/payouts* answers 503. */
+  payouts?: HubPayouts
 }
 
 export interface HubOptions {
@@ -177,6 +190,7 @@ const LOOP_WINDOW_MS = 60_000             // event-loop delay percentiles are re
 const LOOP_RESOLUTION_MS = 20
 const READ_CACHE_MS = 2_000               // /api/ledger, /api/neurons, traces: shared snapshot this old at most
 const READ_CACHE_MAX = 64
+const PAYOUTS_CACHE_MS = 5_000            // /api/payouts and /api/payouts/wallet/:address
 const NON_ESSENTIAL = new Set<ServerMsg['t']>(['trace', 'agent', 'discover', 'reject'])
 /**
  * Per-client stream budget: a message of type t is sent only if the client's byte bucket
@@ -529,7 +543,8 @@ export function createHub(opts: HubOptions): Hub {
   const statsLimit = createLimiter(60_000, 120)
   const wsConnectLimit = createLimiter(10_000, 20)
   const readLimit = createLimiter(60_000, Math.max(1, Math.floor(L.readsPerMin)))
-  const limiters = [spawnLimit, spawnLiveLimit, spawnGlobalLimit, generateLimit, pagesLimit, helloLimit, statsLimit, wsConnectLimit, readLimit]
+  const authLimit = createLimiter(60_000, 30) // /api/auth/* per address (server/auth adds its own per-route caps)
+  const limiters = [spawnLimit, spawnLiveLimit, spawnGlobalLimit, generateLimit, pagesLimit, helloLimit, statsLimit, wsConnectLimit, readLimit, authLimit]
   let generating = 0
   let shuttingDown = false
   let statsTimer: NodeJS.Timeout | null = null
@@ -720,6 +735,7 @@ export function createHub(opts: HubOptions): Hub {
     try {
       if (!msg || typeof msg !== 'object' || shuttingDown) return
       if (DIRECT_ONLY.has(msg.t)) return // per-connection replies are never broadcast
+      if (msg.t === 'payout') dropPayoutCache() // a period closed or a payout tx confirmed
       if (clients.size === 0) return
       if (msg.t === 'agent') {
         // An agent emits several snapshots per state change: send only the latest per window.
@@ -1007,16 +1023,33 @@ export function createHub(opts: HubOptions): Hub {
 
   const readCache = new Map<string, { at: number; json: string }>()
 
-  /** Serialized `build()`, shared by every caller for READ_CACHE_MS. */
-  function cachedJson(key: string, build: () => unknown): string {
+  /** Serialized `build()`, shared by every caller for `ttl` ms (default READ_CACHE_MS). */
+  function cachedJson(key: string, build: () => unknown, ttl = READ_CACHE_MS): string {
     const now = Date.now()
     const hit = readCache.get(key)
-    if (hit && now - hit.at < READ_CACHE_MS) return hit.json
+    if (hit && now - hit.at < ttl) return hit.json
     const json = JSON.stringify(build())
     readCache.delete(key)
     readCache.set(key, { at: now, json })
     while (readCache.size > READ_CACHE_MAX) readCache.delete(readCache.keys().next().value as string)
     return json
+  }
+
+  function dropPayoutCache() {
+    for (const k of [...readCache.keys()]) if (k.startsWith('payouts')) readCache.delete(k)
+  }
+
+  /** server/auth throws errors carrying an HTTP status; pass those through as HttpError. */
+  function authCall<T>(fn: () => T): T {
+    try {
+      return fn()
+    } catch (e) {
+      const status = (e as { status?: unknown })?.status
+      if (typeof status === 'number' && status >= 400 && status < 600) {
+        throw new HttpError(status, ((e as Error).message || 'request refused').slice(0, 200), status === 429 ? { 'Retry-After': '60' } : undefined)
+      }
+      throw e
+    }
   }
 
   /** Same-host, localhost, or explicitly configured origin. */
@@ -1312,6 +1345,63 @@ export function createHub(opts: HubOptions): Hub {
       const m = requireModules()
       limit(readLimit, req, 'read')
       return sendJsonText(req, res, 200, cachedJson('neurons', () => safe('coordinator.neurons', () => m.coordinator.neurons(), [])))
+    }
+
+    // ── wallet sign-in (one signed message; no transaction) ──
+    // Every /api route is behind the Origin guard in onRequest (CSRF / DNS rebinding).
+
+    if (p === '/api/auth/nonce') {
+      allow(['GET'])
+      const m = requireModules()
+      if (!m.auth) throw new HttpError(503, 'wallet sign-in is not available on this server')
+      limit(authLimit, req, 'sign-in')
+      const auth = m.auth
+      const wallet = url.searchParams.get('wallet')
+      if (!isSolanaAddress(wallet)) throw new HttpError(400, 'wallet must be a Solana address (base58, 32 bytes)')
+      const out = authCall(() => auth.issueNonce(wallet, req.headers.host, clientIp(req)))
+      return sendJson(req, res, 200, out)
+    }
+
+    if (p === '/api/auth/verify') {
+      allow(['POST'])
+      requireJson(req)
+      const m = requireModules()
+      if (!m.auth) throw new HttpError(503, 'wallet sign-in is not available on this server')
+      limit(authLimit, req, 'sign-in')
+      const auth = m.auth
+      const body = await readJsonBody(req)
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'expected a JSON object')
+      const out = authCall(() => auth.verify(body, clientIp(req)))
+      log.info('auth', `wallet verified ${out.wallet.slice(0, 4)}…${out.wallet.slice(-4)}`)
+      return sendJson(req, res, 200, out)
+    }
+
+    // ── SOL payouts (read-only) ──
+
+    if (p === '/api/payouts') {
+      allow(['GET', 'HEAD'])
+      const m = requireModules()
+      if (!m.payouts) throw new HttpError(503, 'payouts are not available on this server')
+      limit(readLimit, req, 'read')
+      const payouts = m.payouts
+      return sendJsonText(req, res, 200, cachedJson('payouts', () => payouts.overview(), PAYOUTS_CACHE_MS))
+    }
+
+    const walletMatch = /^\/api\/payouts\/wallet\/([^/]{1,64})$/.exec(p)
+    if (walletMatch) {
+      allow(['GET', 'HEAD'])
+      const m = requireModules()
+      if (!m.payouts) throw new HttpError(503, 'payouts are not available on this server')
+      limit(readLimit, req, 'read')
+      let address: string
+      try {
+        address = decodeURIComponent(walletMatch[1])
+      } catch {
+        throw new HttpError(400, 'wallet must be a Solana address (base58, 32 bytes)')
+      }
+      if (!isSolanaAddress(address)) throw new HttpError(400, 'wallet must be a Solana address (base58, 32 bytes)')
+      const payouts = m.payouts
+      return sendJsonText(req, res, 200, cachedJson(`payouts:w:${address}`, () => payouts.wallet(address), PAYOUTS_CACHE_MS))
     }
 
     throw new HttpError(404, 'not found')

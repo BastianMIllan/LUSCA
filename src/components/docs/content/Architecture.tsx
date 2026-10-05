@@ -19,7 +19,7 @@ export function Architecture() {
       <ol className="dsteps">
         <li>
           <b>A → W.</b> An agent picks the highest-priority URL whose host is ready right now, preferring its own arm and stealing from the others when
-          its arm is empty or cooling. It fetches under the politeness rules in <Link to="/docs/ethics">04 · crawler ethics</Link>.
+          its arm is empty or cooling. It fetches under the politeness rules in <Link to="/docs/ethics">04 · fetch policy</Link>.
         </li>
         <li>
           <b>A.</b> The page is parsed, tasted, deduped. Outlinks are scored and pushed into the frontier whether or not the page itself is kept, unless
@@ -31,15 +31,14 @@ export function Architecture() {
         </li>
         <li>
           <b>E ⇄ N.</b> The coordinator builds cosine-similarity jobs from those vectors, sends each to one neuron, re-computes random rows on the CPU,
-          credits INK and reports verified duplicates back to the crawler.
+          credits INK and reports verified duplicates back to the ingest pipeline.
         </li>
         <li>
           <b>A, T, E → H → K.</b> Every event is serialized once and written to every connected socket. Clients reconstruct the whole system from the{' '}
           <C>hello</C> snapshot plus the event stream.
         </li>
         <li>
-          <b>R → K.</b> If a client cannot reach a server it replays a recorded real session; with no recording it runs a synthetic feed labelled{' '}
-          <C>SIM</C> in the status bar.
+          <b>P → K.</b> The payout engine broadcasts <C>{"{ t: 'payout' }"}</C> when a period closes or a transfer confirms.
         </li>
       </ol>
 
@@ -57,8 +56,8 @@ export function Architecture() {
         </thead>
         <tbody>
           <tr>
-            <td className="mono strong">crawler</td>
-            <td className="mono small">createCrawler()</td>
+            <td className="mono strong">agents</td>
+            <td className="mono small">createIngest()</td>
             <td>agents, frontier, host politeness, robots cache, SimHash index, page vectors, dataset writer</td>
             <td className="mono small">agent trace page reject discover domain</td>
           </tr>
@@ -83,7 +82,7 @@ export function Architecture() {
         </tbody>
       </Table>
       <p>
-        The trainer runs in <C>worker_threads</C> so backprop never blocks the crawler’s event loop. It uses at most {Math.round(MODEL.duty * 100)}% of
+        The trainer runs in <C>worker_threads</C> so backprop never blocks the agents’ event loop. It uses at most {Math.round(MODEL.duty * 100)}% of
         one core, training in {MODEL.chunkMs} ms chunks and yielding between them.
       </p>
 
@@ -115,24 +114,22 @@ export function Architecture() {
         Persistence and restart
       </H3>
       <p>
-        On boot the crawler re-reads <C>dataset.jsonl</C> and rebuilds its id set, content hashes, SimHash index and page vectors, so nothing already
+        On boot the ingest pipeline re-reads <C>dataset.jsonl</C> and rebuilds its id set, content hashes, SimHash index and page vectors, so nothing already
         stored is fetched or stored twice. The trainer restores <C>sepia.ckpt</C> if the architecture matches and re-feeds the last{' '}
         {MODEL.reloadTailMB} MB of the dataset into its corpus. The coordinator restores <C>ledger.json</C>. The frontier itself is not persisted: it is
         rebuilt from the seeds, which are also re-queued every {CRAWL.reseedMin} minutes.
       </p>
 
-      <H3 id="architecture-replay" n="2.5">
-        Replay fallback
+      <H3 id="architecture-offline" n="2.5">
+        When the server is unreachable
       </H3>
       <p>
-        The client opens <C>/ws</C> with a 2.5 s connect timeout. If the first attempt fails and it has never been live, it fetches{' '}
-        <C>public/replay/session.json</C> and plays the recorded events with their original spacing (looping), while reconnecting in the background with
-        exponential backoff (1 → 16 s). The first <C>hello</C> from a real server stops the replay. A static build (<C>VITE_STATIC=1</C>) goes straight
-        to replay; <C>?synth=1</C> forces the synthetic feed.
+        The client opens <C>/ws</C> and, when the connection fails or drops, reconnects in the background with exponential backoff (2 → 16 s, with
+        jitter). Until a <C>hello</C> arrives it shows the connection state and “—” in place of every number.
       </p>
       <Callout kind="note" title="labels">
-        The status bar always says which feed you are looking at: <C>LIVE</C>, <C>REPLAY</C> (a recorded real crawl) or <C>SIM</C> (synthetic — no
-        server and no recording). Numbers on a SIM page are not measurements.
+        Every number on the site comes from the server, over <C>/ws</C> or REST. When none is reachable the status bar reads: Can’t reach the LUSCA
+        server — reconnecting…. Nothing is estimated or animated in its place.
       </Callout>
     </>
   )

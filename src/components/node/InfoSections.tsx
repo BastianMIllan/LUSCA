@@ -69,7 +69,7 @@ export function Requirements() {
 const QA: { q: string; a: ReactNode }[] = [
   {
     q: 'Does it touch my wallet?',
-    a: 'No. LUSCA never asks your wallet to sign anything or send a transaction. Connecting a wallet is optional and only shares your public address, so INK is credited to it.',
+    a: 'Earning INK needs no wallet. To receive SOL, you verify a wallet by signing one plain-text message that proves you own the address. It is not a transaction and costs nothing. LUSCA never asks for a transaction, a private key or a seed phrase.',
   },
   {
     q: 'When does it run?',
@@ -77,13 +77,14 @@ const QA: { q: string; a: ReactNode }[] = [
   },
   {
     q: 'What does it send?',
-    a: 'Job results (row numbers, similarity scores and time taken), your tier and benchmark score, your GPU name and CPU thread count, a random device ID, and your wallet address if you connect one. Detection and the benchmark run locally; nothing is sent until jobs start. No files, no browsing data.',
+    a: 'Job results (row numbers, similarity scores and time taken), your tier and benchmark score, your GPU name and CPU thread count, a random device ID, and your wallet address and sign-in token if you verify a wallet. Detection and the benchmark run in this tab; nothing is sent until jobs start. No files, no browsing data.',
   },
   {
-    q: 'Is INK money?',
+    q: 'How is INK paid?',
     a: (
       <>
-        No. INK is testnet points for work the network has checked. It is not money and not a token. <Link to="/earn">See how rewards are paid →</Link>
+        INK — points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets. The amount depends on the
+        pool and on everyone’s INK that period; nothing is guaranteed. <Link to="/earn">See how rewards are paid →</Link>
       </>
     ),
   },

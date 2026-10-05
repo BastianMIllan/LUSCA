@@ -89,7 +89,7 @@ export function Dedupe() {
         64-bit SimHash
       </H3>
       <Formula
-        label="simhash64(text) — server/crawler/simhash.ts"
+        label="simhash64(text) — server/ingest/simhash.ts"
         rows={[
           ['words', 'lowercase [a-z0-9]+ runs, ≤ 25,000', ''],
           ['shingles', 'every 3 consecutive words', 'unigrams if fewer than 3 words'],
@@ -135,15 +135,15 @@ export function Dedupe() {
         A job compares the newest page vectors (rows) against a block of the corpus (columns, from a cursor that cycles through the newest{' '}
         {CRAWL.memoryPages.toLocaleString('en-US')} pages), excluding the row pages themselves. For each row the neuron returns the best column and its
         cosine. The coordinator verifies the result (<Link to="/docs/neurons">08</Link>), then re-computes the cosine of every candidate pair on the CPU;
-        pairs at ≥ {NEURON.dupThreshold} are reported to the crawler as near-duplicates (a word-vector match, not a meaning match).
+        pairs at ≥ {NEURON.dupThreshold} are reported to the ingest pipeline as near-duplicates (a word-vector match, not a meaning match).
       </p>
       <Callout kind="honest" title="flag, not delete">
-        A semantic flag is recorded — in <C>crawler-state.json</C>, the dupes counter and a trace on the agent that stored the page — but the page is{' '}
+        A semantic flag is recorded — in <C>ingest-state.json</C>, the dupes counter and a trace on the agent that stored the page — but the page is{' '}
         <b>not</b> removed from <C>dataset.jsonl</C> or from SEPIA’s corpus. It was already accepted. Hashed bag-of-words vectors are a crude semantic
         signal: they match shared vocabulary, not meaning.
       </Callout>
       <Callout kind="roadmap">Export filters that drop flagged pages when a dataset snapshot is cut; learned embeddings once neurons can run them.</Callout>
-      <Src path="server/crawler/crawler.ts (dedupe stage, markSemanticDup) · simhash.ts · shared/vectorize.ts" />
+      <Src path="server/ingest/pipeline.ts (dedupe stage, markSemanticDup) · simhash.ts · shared/vectorize.ts" />
     </>
   )
 }

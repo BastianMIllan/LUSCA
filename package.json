@@ -11,16 +11,15 @@
     "build": "tsc -b && vite build",
     "start": "vite build && tsx server/index.ts",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json",
-    "record": "tsx scripts/record.ts",
     "lint": "oxlint",
     "preview": "vite preview",
-    "build:static": "node scripts/build-static.mjs",
-    "preview:static": "vite preview --outDir dist-static --port 4173 --strictPort"
+    "test": "tsx server/neurons/_test.ts && tsx server/auth/_test.ts && tsx server/payouts/_test.ts"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.0",
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
+    "@solana/web3.js": "^1.99.0",
     "gpt-tokenizer": "^4.0.0",
     "node-html-parser": "^9.0.4",
     "react": "^19.2.8",

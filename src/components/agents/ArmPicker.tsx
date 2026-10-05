@@ -43,7 +43,7 @@ const TICKS = Array.from({ length: 72 }, (_, k) => {
   return { x1, y1, x2, y2, major, k }
 })
 
-export function ArmPicker({ value, onChange, agents, label }: { value: number; onChange: (sector: number) => void; agents: AgentInfo[]; label: string }) {
+export function ArmPicker({ value, onChange, agents, label, live = true }: { value: number; onChange: (sector: number) => void; agents: AgentInfo[]; label: string; live?: boolean }) {
   const refs = useRef<(SVGGElement | null)[]>([])
 
   const move = (to: number) => {
@@ -65,7 +65,7 @@ export function ArmPicker({ value, onChange, agents, label }: { value: number; o
   }
 
   const sel = SECTORS[value]
-  const newCode = agentCode(value, nextSlot(agents, value))
+  const newCode = live ? agentCode(value, nextSlot(agents, value)) : '—'
 
   return (
     <div className="ap">
@@ -99,7 +99,7 @@ export function ArmPicker({ value, onChange, agents, label }: { value: number; o
               className={`wedge ${on ? 'on' : ''}`}
               role="radio"
               aria-checked={on}
-              aria-label={`Arm ${s.roman}, ${s.name}, ${list.length} agent${list.length === 1 ? '' : 's'}`}
+              aria-label={live ? `Arm ${s.roman}, ${s.name}, ${list.length} agent${list.length === 1 ? '' : 's'}` : `Arm ${s.roman}, ${s.name}`}
               tabIndex={on ? 0 : -1}
               onClick={() => move(i)}
               onKeyDown={(e) => onKey(e, i)}
@@ -109,7 +109,7 @@ export function ArmPicker({ value, onChange, agents, label }: { value: number; o
                 {s.roman}
               </text>
               <text className="w-count" x={f(rx)} y={f(ry + 10)} textAnchor="middle" dominantBaseline="central">
-                {String(list.length).padStart(2, '0')} AG
+                {live ? String(list.length).padStart(2, '0') : '—'} AG
               </text>
               {Array.from({ length: n }, (_, k) => {
                 const a = list[k]

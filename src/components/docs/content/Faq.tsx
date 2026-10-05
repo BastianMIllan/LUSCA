@@ -9,15 +9,15 @@ const FAQ: [string, ReactNode][] = [
     'How do I start earning?',
     <>
       Open <Link to="/node">Start earning</Link> in a browser with WebGPU and follow the steps. LUSCA detects your GPU, runs a 10-second benchmark that
-      sets your tier, then sends it jobs. Every job the server checks and accepts earns INK. No install, no account, no signature.
+      sets your tier, then sends it jobs. Every job the server checks and accepts earns INK. No install, no account and no wallet are needed to earn INK; a wallet is only needed to
+      receive SOL payouts.
     </>,
   ],
   [
-    'Is it really crawling?',
+    'Are the agents really fetching pages?',
     <>
-      Yes. With the server running, every agent trace is a real HTTP request to a real host, and every stored page is in <C>dataset.jsonl</C> with its
-      URL. If the site you are looking at has no server behind it, the status bar says <C>REPLAY</C> (a recorded real session) or <C>SIM</C>{' '}
-      (synthetic) instead of <C>LIVE</C>.
+      Yes. Every agent trace is a real HTTP request to a real host, and every stored page is in <C>dataset.jsonl</C> with its URL. Every number on the
+      site comes from the server; when it cannot be reached the status bar says so and numbers show “—”.
     </>,
   ],
   [
@@ -38,13 +38,13 @@ const FAQ: [string, ReactNode][] = [
   [
     'How do I keep it off my site?',
     <>
-      <C>User-agent: LuscaBot</C> + <C>Disallow: /</C> in robots.txt. Effective within an hour on a running crawler.
+      <C>User-agent: LuscaBot</C> + <C>Disallow: /</C> in robots.txt. Effective within an hour on a running server.
     </>,
   ],
   [
     'Can I run it on a laptop?',
     <>
-      Yes. Node 20+, no database, no GPU. The trainer is capped at {Math.round(MODEL.duty * 100)}% of one core; the crawler is mostly network wait.
+      Yes. Node 20+, no database, no GPU. The trainer is capped at {Math.round(MODEL.duty * 100)}% of one core; the agents are mostly network wait.
       Everything lands in <C>server/data</C>.
     </>,
   ],
@@ -58,15 +58,16 @@ const FAQ: [string, ReactNode][] = [
   [
     'Is my wallet safe?',
     <>
-      LUSCA reads your public address to attribute INK and nothing else. It never requests a signature, a transaction or an approval. The flip side:
-      an address proves nothing, so anyone can type yours.
+      LUSCA asks for one thing: a signature over one plain-text sign-in message, which proves you control the address. It is not a transaction,
+      costs nothing and moves no funds. LUSCA never asks for a transaction, a private key or a seed phrase. A wallet is only needed to receive SOL;
+      earning INK needs none. See <Link to="/docs/economics">10.3</Link>.
     </>,
   ],
   [
     'What happens offline?',
     <>
-      The site replays a recorded real crawl (<C>REPLAY</C>) or, with no recording, a labelled synthetic feed (<C>SIM</C>). A neuron without a server
-      runs LOCAL jobs on real crawled text and shows an <i>unverified</i> INK estimate that is never sent or credited.
+      The site says “Can’t reach the LUSCA server — reconnecting…”, shows “—” for every number and reconnects in the background. A neuron does no
+      work and earns nothing until the server is back.
     </>,
   ],
   [
@@ -80,13 +81,14 @@ const FAQ: [string, ReactNode][] = [
     'Can I cheat?',
     <>
       Random or partial answers fail the spot-check and three failures drop the neuron. Several weaker points are open and listed plainly in{' '}
-      <Link to="/docs/neurons">08.7</Link>. INK is testnet points; there is nothing to win.
+      <Link to="/docs/neurons">08.7</Link>. Payouts go only to verified wallets and are split by INK, so extra wallets earn nothing extra.
     </>,
   ],
   [
-    'Is INK money?',
+    'How is INK paid?',
     <>
-      No. Testnet points in a JSON file. Not a token, not a security, no promise of payment. See <Link to="/docs/economics">10</Link>.
+      INK is points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets. No amount is
+      guaranteed. Rules, treasury and history: <Link to="/docs/economics">10</Link> and <Link to="/earn">Rewards</Link>.
     </>,
   ],
   [
@@ -124,8 +126,9 @@ const TECHNICAL: [string, ReactNode][] = [
   ['mantle', 'The central process: hub, frontier, coordinator and ledger.'],
   ['spot-check', 'Re-computing 4 random rows of a neuron’s result on the CPU before crediting INK.'],
   ['simhash', 'A 64-bit fingerprint of a page’s word 3-shingles. Within 3 bits = near-duplicate.'],
-  ['replay', 'A recorded real session the client plays when no server is reachable. Labelled REPLAY.'],
-  ['SIM', 'The synthetic feed shown when there is neither a server nor a recording. Not data.'],
+  ['payout period', 'The interval (default 12 h, 00:00 and 12:00 UTC) after which the pool is split by period INK and paid in SOL.'],
+  ['verified wallet', 'A wallet that signed the plain-text sign-in message. Only verified wallets receive SOL.'],
+  ['treasury', 'The wallet that funds payouts, filled by the owner’s token creator fees. Address and balance are on the Rewards page.'],
 ]
 
 export function Faq() {

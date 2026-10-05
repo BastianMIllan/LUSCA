@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { ZONES, zoneFor } from '@shared/protocol'
 import { useNeuron } from '@/lib/gpu'
 import type { BenchProgress } from '@/lib/gpu'
-import { useTween } from '@/lib/hooks'
 import { Stage } from './Stage'
 import type { StageState } from './Stage'
 import { fmtFlop, fmtG, scrollToId } from './util'
@@ -115,7 +114,7 @@ export function BenchStage({ state }: { state: StageState }) {
   }, [])
 
   const live = running ? (prog?.gflops ?? 0) : (bench?.gflops ?? 0)
-  const shown = useTween(live, running ? 0.08 : 0.06)
+  const shown = live // measured values only, never eased in between
   const ph = phases(running ? prog : null, cpuPath, !running && !!bench)
   const n = running ? prog?.n : bench?.n
   const zone = bench ? zoneFor(bench.gflops) : null

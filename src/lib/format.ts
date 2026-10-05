@@ -1,10 +1,20 @@
 const intFmt = new Intl.NumberFormat('en-US')
 
-export function fmtInt(n: number): string {
+/** What every live number shows when there is no server value for it. */
+export const DASH = '—'
+
+/** A real, finite number (null / undefined / NaN / ±Infinity are "no value"). */
+export function hasNum(n: number | null | undefined): n is number {
+  return typeof n === 'number' && Number.isFinite(n)
+}
+
+export function fmtInt(n: number | null | undefined): string {
+  if (!hasNum(n)) return DASH
   return intFmt.format(Math.round(n))
 }
 
-export function fmtCompact(n: number, digits = 1): string {
+export function fmtCompact(n: number | null | undefined, digits = 1): string {
+  if (!hasNum(n)) return DASH
   const a = Math.abs(n)
   if (a >= 1e12) return (n / 1e12).toFixed(digits) + 'T'
   if (a >= 1e9) return (n / 1e9).toFixed(digits) + 'B'
@@ -13,7 +23,8 @@ export function fmtCompact(n: number, digits = 1): string {
   return fmtInt(n)
 }
 
-export function fmtBytes(n: number): string {
+export function fmtBytes(n: number | null | undefined): string {
+  if (!hasNum(n)) return DASH
   if (n >= 1 << 30) return (n / (1 << 30)).toFixed(2) + ' GB'
   if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB'
   if (n >= 1 << 10) return (n / (1 << 10)).toFixed(0) + ' KB'
@@ -66,7 +77,13 @@ export function pathOf(url: string, max = 56): string {
   }
 }
 
-export function fmtGflops(g: number): string {
+/** Fixed decimals, or "—" when there is no value. */
+export function fmtFixed(n: number | null | undefined, digits: number): string {
+  return hasNum(n) ? n.toFixed(digits) : DASH
+}
+
+export function fmtGflops(g: number | null | undefined): string {
+  if (!hasNum(g)) return DASH
   if (g >= 1000) return (g / 1000).toFixed(1) + ' TFLOPS'
   return g.toFixed(0) + ' GFLOPS'
 }

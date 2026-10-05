@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useSampled } from '@/lib/hooks'
-import { useWallet } from '@/lib/wallet'
+import { shortAddr, useWallet } from '@/lib/wallet'
 
 function defaultServer(): string {
   if (typeof location === 'undefined') return 'ws://localhost:8787/ws'
@@ -39,8 +39,10 @@ const SAFE_LABEL = /[^A-Za-z0-9 ._·-]/g
 
 export function DesktopPanel() {
   const conn = useSampled((s) => s.conn, 500)
-  const address = useWallet((s) => s.address)
+  const verified = useWallet((s) => (s.status === 'verified' && s.session ? s.session : null))
   const [label, setLabel] = useState('my-rig')
+  const [withToken, setWithToken] = useState(false)
+  const tokenId = useId()
   const [copied, setCopied] = useState<'idle' | 'ok' | 'fail'>('idle')
   const timer = useRef(0)
   const codeRef = useRef<HTMLSpanElement>(null)
@@ -51,7 +53,9 @@ export function DesktopPanel() {
   const server = defaultServer()
   const parts = ['npx tsx scripts/neuron.ts', `--server ${server}`]
   if (cleanLabel) parts.push(`--label ${/\s/.test(cleanLabel) ? `"${cleanLabel}"` : cleanLabel}`)
-  if (address) parts.push(`--wallet ${address}`)
+  // The sign-in token is a credential: added only on request, never by default.
+  const useToken = withToken && !!verified
+  if (useToken && verified) parts.push(`--auth ${verified.token}`)
   const cmd = parts.join(' ')
 
   const onCopy = async () => {
@@ -92,8 +96,18 @@ export function DesktopPanel() {
                 autoComplete="off"
                 onChange={(e) => setLabel(e.target.value)}
               />
-              <span className="dk-hint mono">{address ? 'your connected wallet is added to the command' : 'no wallet connected · INK is tracked to that machine'}</span>
+              <span className="dk-hint mono">
+                {useToken && verified
+                  ? `INK from that machine goes to ${shortAddr(verified.wallet)} · the token is a credential, keep the command private`
+                  : 'INK is credited to that machine · add --keypair or --auth to receive SOL'}
+              </span>
             </div>
+            {verified && (
+              <label htmlFor={tokenId} className="dk-check mono">
+                <input id={tokenId} type="checkbox" checked={withToken} onChange={(e) => setWithToken(e.target.checked)} /> add my wallet sign-in token
+                (--auth, {shortAddr(verified.wallet)})
+              </label>
+            )}
             <div className="code">
               <div className="code-bar mono">
                 <span>
@@ -166,8 +180,20 @@ export function DesktopPanel() {
               <dd>name on the leaderboard · default: cpu model</dd>
             </div>
             <div>
-              <dt>--wallet</dt>
-              <dd>Solana address for INK · default: this machine</dd>
+              <dt>--keypair</dt>
+              <dd>
+                path to a dedicated payout-only keypair JSON (solana-keygen new -o lusca-payout.json), never a wallet that holds funds. The app signs
+                the plain-text sign-in message locally to verify that wallet; the key never leaves the machine and no transaction is made. --auth
+                avoids key files entirely
+              </dd>
+            </div>
+            <div>
+              <dt>--auth</dt>
+              <dd>wallet sign-in token from this page (verify a wallet, then tick the box above) · valid 30 days · keep it private</dd>
+            </div>
+            <div>
+              <dt>(neither)</dt>
+              <dd>INK is credited to that machine’s device account · no SOL payouts</dd>
             </div>
             <div>
               <dt>--jobs</dt>

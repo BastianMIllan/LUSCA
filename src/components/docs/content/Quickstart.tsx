@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { CRAWL, MODEL } from '../facts'
 import { C, Callout, Code, H3, Table } from '../ui'
 
@@ -33,7 +34,7 @@ npm run dev`}</Code>
             <td className="mono strong">server</td>
             <td className="r num">8787</td>
             <td className="mono small">tsx watch server/index.ts</td>
-            <td>crawler agents, SEPIA trainer (worker thread), neuron coordinator, REST + WebSocket</td>
+            <td>data agents, SEPIA trainer (worker thread), neuron coordinator, payout engine, REST + WebSocket</td>
           </tr>
           <tr>
             <td className="mono strong">web</td>
@@ -80,7 +81,7 @@ npm run dev`}</Code>
             <td className="num">{CRAWL.defaultAgents}</td>
             <td className="num dim">1–{CRAWL.maxAgents}</td>
             <td>
-              Genesis agents, dealt round-robin over the 8 arms (agent <i>i</i> → arm <i>i</i> mod 8). The env parser accepts up to 512; the crawler
+              Genesis agents, dealt round-robin over the 8 arms (agent <i>i</i> → arm <i>i</i> mod 8). The env parser accepts up to 512; the agent pool
               clamps to {CRAWL.maxAgents}.
             </td>
           </tr>
@@ -97,7 +98,7 @@ npm run dev`}</Code>
             <td className="mono strong">LUSCA_DATA</td>
             <td className="mono">server/data</td>
             <td className="dim">path</td>
-            <td>Dataset, crawler counters, model checkpoint, INK ledger.</td>
+            <td>Dataset, ingest counters, model checkpoint, INK ledger, payout periods.</td>
           </tr>
           <tr>
             <td className="mono">HOST</td>
@@ -129,15 +130,15 @@ npm run dev`}</Code>
         <tbody>
           <tr>
             <td className="mono strong">dataset.jsonl</td>
-            <td className="mono small">crawler</td>
+            <td className="mono small">agents</td>
             <td>
               One accepted page per line: <C>id url host title sector score tokens terms ts text</C> plus <C>simhash hash vec</C> for cheap reloads.
               Append-only.
             </td>
           </tr>
           <tr>
-            <td className="mono strong">crawler-state.json</td>
-            <td className="mono small">crawler</td>
+            <td className="mono strong">ingest-state.json</td>
+            <td className="mono small">agents</td>
             <td>Counters that cannot be derived from the dataset (rejected, errors, dupes) and near-duplicate flags from GPU jobs. Saved every 30 s.</td>
           </tr>
           <tr>
@@ -148,25 +149,31 @@ npm run dev`}</Code>
           <tr>
             <td className="mono strong">ledger.json</td>
             <td className="mono small">coordinator</td>
-            <td>INK accounts (by wallet, device id or label) and lifetime totals. Every 30 s and on shutdown.</td>
+            <td>INK accounts (by verified wallet, device id or label), period INK and lifetime totals. Every 30 s, on shutdown and at each period close.</td>
           </tr>
         </tbody>
       </Table>
 
       <H3 id="quickstart-tools" n="1.5">
-        Recording, neurons, checks
+        Neurons, payouts, checks
       </H3>
-      <Code title="record a replay">{`npm run record                          # server must be running
-DURATION=60 PORT=8787 npm run record    # → public/replay/session.json`}</Code>
+      <Code title="payout engine (env)">{`LUSCA_PAYOUTS=off            # off (default) | dryrun | live
+LUSCA_SOLANA_RPC=https://api.mainnet-beta.solana.com
+LUSCA_TREASURY_SECRET=...    # treasury key; secret env only, never logged or written to disk
+LUSCA_AUTH_SECRET=...        # session-token HMAC key (generated into the data dir when unset)
+LUSCA_PAYOUT_EVERY_H=12  LUSCA_PAYOUT_SHARE=0.5  LUSCA_PAYOUT_RESERVE_SOL=0.05
+LUSCA_PAYOUT_MAX_SOL=5   LUSCA_PAYOUT_MAX_WALLET_SOL=1  LUSCA_PAYOUT_MIN_SOL=0.001`}</Code>
       <p>
-        <C>record</C> connects to <C>/ws</C>, keeps the hello plus every broadcast for <C>DURATION</C> seconds (default 150) and writes{' '}
-        <C>{'{ hello, events: [{ dt, msg }] }'}</C>, thinned to ≤ 6 MB. Per-connection messages (<C>job</C>, <C>neuron.ok</C>, <C>error</C>) are
-        excluded. The client replays this file when no server is reachable.
+        <C>dryrun</C> plans and persists each period without signing or sending. Rules and status are served at <C>GET /api/payouts</C>; see{' '}
+        <Link to="/docs/economics">10.2</Link>.
       </p>
-      <Code title="desktop neuron">{`npx tsx scripts/neuron.ts --server ws://localhost:8787/ws --label name --wallet addr`}</Code>
+      <Code title="desktop neuron">{`npx tsx scripts/neuron.ts --server ws://localhost:8787/ws --label name --auth <token>`}</Code>
       <p>
         A desktop neuron joins the same coordinator over the same socket as a browser neuron, with <C>kind: "desktop"</C>. It receives the same jobs,
-        is verified the same way and earns by the same formula. <C>--wallet</C> is optional; it only attributes INK.
+        is verified the same way and earns by the same formula. INK is kept on the machine’s device account; a wallet receives INK only through a
+        verified session (one signed message, <Link to="/docs/economics">10.3</Link>), so <C>--wallet</C> alone does not route INK to a wallet. To receive SOL, pass <C>--auth &lt;token&gt;</C> (a sign-in token from the
+        Node page, signed in your browser wallet) or <C>--keypair &lt;file&gt;</C> (a dedicated payout-only keypair, never a wallet that holds
+        funds; it signs the sign-in message locally).
       </p>
       <Code title="sanity checks">{`curl http://localhost:8787/api/health     # ok, uptime, clients, stats, model
 npm run typecheck                          # client + server`}</Code>

@@ -40,8 +40,8 @@ export function Samples() {
         <div className="smp-empty">
           <div className="label">no samples yet</div>
           <p>
-            {conn === 'offline'
-              ? 'the synthetic feed only draws a loss curve — SEPIA writes real samples when the coordinator is live or a recorded run is replaying.'
+            {conn !== 'live'
+              ? 'No data until the server is reachable. Samples are generated on the server during training.'
               : `SEPIA writes its first ${HP.sampleLen} characters at step ${fmtInt(HP.sampleEvery)}, then again every ${fmtInt(HP.sampleEvery)} steps.`}
           </p>
         </div>

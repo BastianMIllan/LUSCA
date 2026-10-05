@@ -134,7 +134,7 @@ export function Dataset() {
           <span id="ds-tot-h">
             <span className="hot">G</span>&nbsp;&nbsp;<b>Totals</b>
           </span>
-          <span>crawl → corpus</span>
+          <span>fetch → corpus</span>
         </div>
         <dl className="ds-grid">
           <Tot k="pages kept" v={fmtInt(stats.pages)} />

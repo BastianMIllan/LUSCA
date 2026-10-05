@@ -31,6 +31,14 @@ import {
 } from './coordinator.ts'
 import { createIssuanceLog, hashId, loadHashSalt } from './issuance.ts'
 import { createStubCrawler, createStubTrainer } from './_stubs.ts'
+import { createAuth } from '../auth/auth.ts'
+import { base58Encode } from '../../shared/base58.ts'
+
+/** Valid Solana addresses (32 bytes, base58) for wallet-linked registers. */
+const W1 = base58Encode(Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 1) & 255))
+const W2 = base58Encode(Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + 5) & 255))
+const W3 = base58Encode(Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + 11) & 255))
+const testAuth = (dataDir: string) => createAuth({ dataDir, secret: 'lusca-test-secret-0123456789abcdef', log: () => undefined })
 
 let passed = 0
 function ok(cond: unknown, what: string): asserts cond {
@@ -232,28 +240,43 @@ async function coordinatorFlow() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-coord-'))
   const crawler = createStubCrawler({ initialPages: 0 })
   const broadcasts: ServerMsg[] = []
-  const coord = createCoordinator({ crawler, emit: (m) => broadcasts.push(m), dataDir, log: () => undefined })
+  const auth = testAuth(dataDir)
+  const tok1 = auth.issueToken(W1).token
+  const coord = createCoordinator({ crawler, emit: (m) => broadcasts.push(m), dataDir, log: () => undefined, auth })
   const conn = fakeConn('neuron-test-1')
   const inks = () => broadcasts.filter((m): m is { t: 'ink'; event: InkEvent } => m.t === 'ink').map((m) => m.event)
 
   coord.handle(conn, { t: 'job.request' })
   ok((await conn.next('error')).msg.includes('register'), 'job.request before register → error')
 
-  coord.handle(conn, { t: 'neuron.register', label: 'Test GPU', zone: 'HADAL', gflops: 50, kind: 'browser', wallet: 'So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx', adapter: { vendor: 'test' } })
+  coord.handle(conn, { t: 'neuron.register', label: 'Test GPU', zone: 'HADAL', gflops: 50, kind: 'browser', wallet: W1, adapter: { vendor: 'test' }, auth: tok1 })
   const reg = await conn.next('neuron.ok')
   ok(reg.neuron.zone === 'EPI' && reg.neuron.gflops === 50, 'register: zone re-derived from gflops (client claimed HADAL)')
+  ok(reg.auth === 'verified' && reg.neuron.wallet === W1, 'register: valid session token → auth verified, INK goes to the wallet')
   ok(coord.stats().neurons === 1 && coord.stats().gflops === 50, 'stats: 1 neuron, 50 GFLOPS')
-  ok(coord.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx') === null, 'no ledger account is created at register (only on the first verified job)')
+  ok(coord.balance(W1) === null, 'no ledger account is created at register (only on the first verified job)')
 
-  // strict wallets: anything that is not a Solana / EVM address registers as "no wallet"
+  // only a session token links a wallet: free text, bare addresses and bad tokens register as "no wallet"
   const cw = fakeConn('wallet-check')
   coord.handle(cw, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: 'claim-airdrop-at-evil.example', adapter: {} })
-  ok((await cw.next('neuron.ok')).neuron.wallet === null, 'register: free-text wallet is dropped (treated as no wallet)')
+  const rw = await cw.next('neuron.ok')
+  ok(rw.neuron.wallet === null && rw.auth === 'none', 'register: free-text wallet is dropped (treated as no wallet)')
   coord.handle(cw, { t: 'neuron.leave' })
-  const ce = fakeConn('wallet-check-evm')
-  coord.handle(ce, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: '0x52908400098527886E0F7030069857D2E4169EE7', adapter: {} })
-  ok((await ce.next('neuron.ok')).neuron.wallet === '0x52908400098527886e0f7030069857d2e4169ee7', 'register: EVM wallet accepted, lowercased')
+  const ce = fakeConn('wallet-check-bare')
+  coord.handle(ce, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: W2, adapter: {} })
+  const re = await ce.next('neuron.ok')
+  ok(re.neuron.wallet === null && re.auth === 'none', 'register: bare wallet without a token is ignored (auth none)')
   coord.handle(ce, { t: 'neuron.leave' })
+  const cb = fakeConn('wallet-check-badtoken')
+  const forged = tok1.slice(0, -2) + (tok1.endsWith('AA') ? 'BB' : 'AA')
+  coord.handle(cb, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: W1, adapter: {}, auth: forged })
+  const rb = await cb.next('neuron.ok')
+  ok(rb.neuron.wallet === null && rb.auth === 'invalid', 'register: tampered token → auth invalid, no wallet')
+  coord.handle(cb, { t: 'neuron.leave' })
+  const otherAuth = createAuth({ dataDir: path.join(dataDir, 'other'), secret: 'another-secret-abcdefghijklmnop', log: () => undefined })
+  coord.handle(cb, { t: 'neuron.register', label: 'W', zone: 'EPI', gflops: 10, kind: 'browser', wallet: W1, adapter: {}, auth: otherAuth.issueToken(W1).token })
+  ok((await cb.next('neuron.ok')).auth === 'invalid', 'register: token signed with another secret → auth invalid')
+  coord.handle(cb, { t: 'neuron.leave' })
 
   // empty corpus → warm-up error, then the job arrives on its own once pages exist
   coord.handle(conn, { t: 'job.request' })
@@ -263,10 +286,11 @@ async function coordinatorFlow() {
   ok(small.rows >= 1 && small.cols >= 1 && small.rows <= 4 && small.cols <= 4, `small corpus (5) -> job of whatever exists (rows ${small.rows}, cols ${small.cols})`)
   ok(rowsNotInCols(decodeJob(small)), 'row pages are excluded from the column block')
   ok(small.rowIds.every((id, i) => id === `r${i}`) && small.colIds.every((id, i) => id === `c${i}`), 'wire carries positional placeholders, not page ids')
-  ok(coord.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx') === null, 'no ledger account while the first job is still unverified')
+  ok(coord.balance(W1) === null, 'no ledger account while the first job is still unverified')
   coord.handle(conn, { t: 'job.result', result: { id: small.id, ...solve(decodeJob(small)), ms: 1 } })
   ok(inks().at(-1)?.verified === true, 'small job verified')
-  ok((coord.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx')?.ink ?? 0) > 0, 'ledger account created on the first verified job')
+  ok((coord.balance(W1)?.ink ?? 0) > 0, 'ledger account created on the first verified job')
+  ok(coord.payouts.isVerified(W1) && coord.payouts.periodInk(W1) === coord.balance(W1)!.ink, 'verified wallet: period INK tracks the INK earned this period')
 
   crawler.addPages(700) // includes planted near-duplicates
   let t0 = Date.now()
@@ -329,7 +353,7 @@ async function coordinatorFlow() {
   coord.handle(conn, { t: 'neuron.register', label: 'Test GPU', zone: 'EPI', gflops: 50, kind: 'browser', wallet: null, adapter: {} })
   ok((await conn.next('error')).msg.includes('cooling down'), 're-register during cooldown is refused (same socket, other identity)')
   const conn1b = fakeConn('neuron-test-1b') // a brand-new socket with the same wallet
-  coord.handle(conn1b, { t: 'neuron.register', label: 'Test GPU', zone: 'EPI', gflops: 50, kind: 'browser', wallet: 'So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx', adapter: {} })
+  coord.handle(conn1b, { t: 'neuron.register', label: 'Test GPU', zone: 'EPI', gflops: 50, kind: 'browser', wallet: W1, adapter: {}, auth: tok1 })
   ok((await conn1b.next('error')).msg.includes('cooling down'), 'cooldown survives reconnecting (keyed by wallet, not connection id)')
 
   // leave + re-register does not reset strikes; leaving with a job outstanding is a failure
@@ -390,7 +414,7 @@ async function coordinatorFlow() {
   ok(coord.neurons().length === 0, 'disconnect removes neuron')
   await coord.stop()
   const ledger = JSON.parse(fs.readFileSync(path.join(dataDir, 'ledger.json'), 'utf8'))
-  ok(ledger.accounts['wallet:So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx']?.ink > 0, 'ledger persisted wallet balance')
+  ok(ledger.accounts[`wallet:${W1}`]?.ink > 0 && ledger.accounts[`wallet:${W1}`]?.walletVerified === true, 'ledger persisted the verified wallet balance')
   ok(ledger.accounts['device:dev-abcdef']?.ink > 0, 'ledger keyed by adapter.deviceId when no wallet')
   ok(Array.isArray(ledger.leaderboard) && ledger.leaderboard[0].rank === 1, 'ledger includes leaderboard')
 
@@ -413,13 +437,13 @@ async function coordinatorFlow() {
     'issuance lines: ts, jobId, hashed acct + ip, zone, flops, ink',
   )
   ok(Math.abs(issued.reduce((s, l) => s + (l.ink as number), 0) - st.inkIssued) < 0.05, 'issuance log INK sums to the issued total')
-  ok(!logRaw.includes('So1anaWa11et') && !logRaw.includes('dev-abcdef') && !logRaw.includes('unknown'), 'issuance log holds no raw wallet / device id / ip')
+  ok(!logRaw.includes(W1) && !logRaw.includes('dev-abcdef') && !logRaw.includes('unknown'), 'issuance log holds no raw wallet / device id / ip')
   ok(fs.existsSync(path.join(dataDir, 'hash.salt')), 'hash salt persisted in the data dir')
 
   // restart: totals survive
   const coord2 = createCoordinator({ crawler, emit: () => undefined, dataDir, log: () => undefined })
   ok(coord2.stats().inkIssued === st.inkIssued && coord2.stats().jobsVerified === st.jobsVerified, 'INK totals survive restart')
-  ok((coord2.balance('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxx')?.ink ?? 0) > 0, 'balance() by wallet after restart')
+  ok((coord2.balance(W1)?.ink ?? 0) > 0, 'balance() by wallet after restart')
   await coord2.stop()
   ok(fs.existsSync(path.join(dataDir, 'ledger.json.bak')), 'previous ledger kept as ledger.json.bak')
 
@@ -437,6 +461,124 @@ async function coordinatorFlow() {
   await coord4.stop()
   const left = fs.readdirSync(dataDir).filter((f) => f === 'ledger.json')
   ok(left.length === 0, 'unrecoverable ledger is moved aside and nothing new is written (saves disabled)')
+  fs.rmSync(dataDir, { recursive: true, force: true })
+}
+
+// --- 2a. payout periods: verified wallets, device linking, close / carry-over / recovery ---
+
+async function payoutLedgerFlow() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lusca-payout-ledger-'))
+  const crawler = createStubCrawler({ initialPages: 700 })
+  const auth = testAuth(dataDir)
+  const tokA = auth.issueToken(W1).token
+  const tokB = auth.issueToken(W2).token
+  const tokC = auth.issueToken(W3).token
+  const broadcasts: ServerMsg[] = []
+  const inks = () => broadcasts.filter((m): m is { t: 'ink'; event: InkEvent } => m.t === 'ink').map((m) => m.event)
+  let coord = createCoordinator({ crawler, emit: (m) => broadcasts.push(m), dataDir, log: () => undefined, auth })
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
+  const work = async (c: FakeConn, n: number) => {
+    for (let i = 0; i < n; i++) {
+      coord.handle(c, { t: 'job.request' })
+      const job = (await c.next('job', 6000)).job
+      coord.handle(c, { t: 'job.result', result: { id: job.id, ...solve(decodeJob(job)), ms: 5 } })
+      ok(inks().at(-1)?.verified === true, `payout flow: job verified (${job.rows}x${job.cols})`)
+    }
+  }
+  const devReg = (extra: { wallet?: string | null; auth?: string | null } = {}) => ({
+    t: 'neuron.register' as const,
+    label: 'Link GPU',
+    zone: 'EPI' as const,
+    gflops: 10,
+    kind: 'browser' as const,
+    wallet: extra.wallet ?? null,
+    adapter: { deviceId: 'link-dev-1' },
+    auth: extra.auth,
+  })
+
+  // a bare wallet (no token): INK stays on the device account, nothing is payable
+  const c = fakeConn('payout-dev', '10.0.0.5')
+  coord.handle(c, devReg({ wallet: W1 }))
+  ok((await c.next('neuron.ok')).auth === 'none', 'payout flow: bare wallet register → auth none')
+  await work(c, 2)
+  const devInk = coord.balance('device:link-dev-1')?.periodInk ?? 0
+  ok(devInk > 0 && coord.balance(W1) === null, `bare wallet: INK stays on the device account (${devInk} period INK)`)
+  ok(coord.payouts.periodSnapshot().length === 0 && !coord.payouts.isVerified(W1), 'bare wallet: no verified wallet, empty period snapshot')
+
+  // first verified register of the device in this period: its period INK moves to the wallet once
+  coord.handle(c, devReg({ wallet: W1, auth: tokA }))
+  const r1 = await c.next('neuron.ok')
+  ok(r1.auth === 'verified' && r1.neuron.wallet === W1, 'link: re-register with a token on the same socket → verified (no switch cooldown)')
+  ok(near(coord.payouts.periodInk(W1), devInk) && near(coord.payouts.lifetimeInk(W1), Math.round(devInk * 100) / 100), `link: device period INK moved to the wallet (${coord.payouts.periodInk(W1)})`)
+  ok(!coord.balance('device:link-dev-1')?.periodInk && coord.payouts.isVerified(W1), 'link: device period INK cleared, wallet verified')
+  coord.handle(c, devReg({ wallet: W1, auth: tokA }))
+  await c.next('neuron.ok')
+  ok(near(coord.payouts.periodInk(W1), devInk), 'link: idempotent (a second verified register moves nothing more)')
+  const before = coord.payouts.periodInk(W1)
+  await work(c, 1)
+  ok(near(coord.payouts.periodInk(W1), before + inks().at(-1)!.ink), 'verified register: new INK accrues to the wallet period INK')
+
+  // the same device cannot move this period's INK to a second wallet
+  coord.handle(c, devReg())
+  await c.next('neuron.ok')
+  await work(c, 1)
+  const devLeft = coord.balance('device:link-dev-1')?.periodInk ?? 0
+  coord.handle(c, devReg({ auth: tokB }))
+  ok((await c.next('neuron.ok')).auth === 'verified', 'second wallet: token accepted')
+  ok(devLeft > 0 && near(coord.balance('device:link-dev-1')?.periodInk ?? 0, devLeft) && coord.payouts.periodInk(W2) === 0, 'link: a device moves period INK to one wallet per period only')
+
+  // snapshot + close with carry-over
+  const snap = coord.payouts.periodSnapshot()
+  const wInk = coord.payouts.periodInk(W1)
+  ok(snap.length === 1 && snap[0].wallet === W1 && near(snap[0].ink, wInk), 'periodSnapshot: verified wallets with period INK only')
+  let planned: unknown = null
+  const endsAt = Date.now()
+  const closed = coord.payouts.closePeriod('2026-10-05T00', endsAt, (s) => {
+    planned = s
+    return { [W1]: 0.01 }
+  })
+  ok(planned !== null && JSON.stringify(closed) === JSON.stringify(snap), 'closePeriod: plan() receives the snapshot, which is returned')
+  ok(near(coord.payouts.periodInk(W1), 0.01) && !coord.balance('device:link-dev-1')?.periodInk, 'closePeriod: period INK reset everywhere, carry-over added back')
+  ok(coord.payouts.lastClosed()?.id === '2026-10-05T00' && coord.payouts.lastClosed()?.endsAt === endsAt, 'closePeriod: lastClosed recorded')
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, 'ledger.json'), 'utf8'))
+  ok(onDisk.payouts?.lastClosedId === '2026-10-05T00' && near(onDisk.accounts[`wallet:${W1}`]?.periodInk, 0.01), 'closePeriod: ledger saved synchronously (close + carry on disk)')
+  let threw = false
+  try {
+    coord.payouts.closePeriod('2026-10-05T12', endsAt + 1000, () => {
+      throw new Error('plan not persisted')
+    })
+  } catch {
+    threw = true
+  }
+  ok(threw && near(coord.payouts.periodInk(W1), 0.01) && coord.payouts.lastClosed()?.id === '2026-10-05T00', 'closePeriod: a throwing plan changes nothing')
+
+  // failed on-chain payout → INK carried back; restart recovery
+  coord.payouts.carryBack(W1, 0.5)
+  ok(near(coord.payouts.periodInk(W1), 0.51), 'carryBack: INK added back to the current period')
+  ok(!coord.payouts.reconcileClose('2026-10-05T00', endsAt, [{ wallet: W1, ink: 1 }], {}), 'reconcileClose: no-op for a period the ledger already closed')
+  ok(coord.payouts.reconcileClose('2026-10-05T12', endsAt + 1000, [{ wallet: W1, ink: 0.5 }], { [W1]: 0.1 }), 'reconcileClose: applies a close whose reset was not saved')
+  ok(near(coord.payouts.periodInk(W1), 0.11) && coord.payouts.lastClosed()?.id === '2026-10-05T12', 'reconcileClose: subtracts the planned INK, adds the carry, keeps newer INK')
+  coord.handle(c, { t: 'neuron.leave' })
+  await coord.stop()
+
+  // restart: period INK, verification and the last close survive
+  coord = createCoordinator({ crawler, emit: (m) => broadcasts.push(m), dataDir, log: () => undefined, auth })
+  ok(near(coord.payouts.periodInk(W1), 0.11) && coord.payouts.isVerified(W1) && coord.payouts.lastClosed()?.id === '2026-10-05T12', 'restart: period INK, verified flag and last close persisted')
+  ok(!coord.payouts.isVerified(W2) && coord.payouts.periodInk(W2) === 0, 'restart: a wallet that never earned holds nothing')
+  // a new period lets the device link again (to another wallet)
+  const c2 = fakeConn('payout-dev-2', '10.0.0.5')
+  coord.handle(c2, devReg())
+  await c2.next('neuron.ok')
+  await work(c2, 1)
+  const devNew = coord.balance('device:link-dev-1')?.periodInk ?? 0
+  coord.handle(c2, devReg({ auth: tokC }))
+  await c2.next('neuron.ok')
+  ok(devNew > 0 && near(coord.payouts.periodInk(W3), devNew), 'link: after a period close the device links to a new wallet')
+  ok(!JSON.stringify(coord.ledger()).includes('link-dev-1'), 'ledger snapshot carries no raw device id after linking')
+  const bal = coord.balance('device:link-dev-1') as Record<string, unknown> | null
+  ok(!!bal && !('linkedTo' in bal) && !('linkedPeriod' in bal), 'balance() hides the device → wallet link')
+  coord.handle(c2, { t: 'neuron.leave' })
+  await coord.stop()
   fs.rmSync(dataDir, { recursive: true, force: true })
 }
 
@@ -830,6 +972,7 @@ async function staticServing() {
 try {
   unit()
   await coordinatorFlow()
+  await payoutLedgerFlow()
   await coverageFlow()
   await fillFlow()
   await budgetFlow()

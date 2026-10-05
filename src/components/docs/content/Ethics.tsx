@@ -22,7 +22,7 @@ export function Ethics() {
         <C>Accept: text/html,application/xhtml+xml</C> and <C>Accept-Language: en-US</C>. LUSCA does not rotate user agents, spoof browsers or use
         proxies.
       </p>
-      <Src path="server/crawler/util.ts · fetcher.ts" />
+      <Src path="server/ingest/util.ts · fetcher.ts" />
 
       <H3 id="ethics-robots" n="4.2">
         robots.txt
@@ -130,7 +130,7 @@ export function Ethics() {
           </tr>
         </tbody>
       </Table>
-      <Src path="server/crawler/hosts.ts · crawler.ts (fetchStage)" />
+      <Src path="server/ingest/hosts.ts · pipeline.ts (fetchStage)" />
 
       <H3 id="ethics-scope" n="4.4">
         What gets fetched
@@ -170,7 +170,7 @@ export function Ethics() {
         LinkedIn, TikTok, GitHub, GitLab, Google properties, archive.org, URL shorteners, Medium member pages, Notion, Figma, Stack Overflow, package
         registries, and any <C>accounts.</C> / <C>login.</C> / <C>auth.</C> / <C>signin.</C> subdomain.
       </p>
-      <Src path="server/crawler/url.ts (BLOCKED_HOSTS, skipReason) · crawler.ts (enqueueLinks)" />
+      <Src path="server/ingest/url.ts (BLOCKED_HOSTS, skipReason) · pipeline.ts (enqueueLinks)" />
 
       <H3 id="ethics-optout" n="4.6">
         Opting out
@@ -178,15 +178,15 @@ export function Ethics() {
       <p>To block LUSCA from a whole site, add this to your robots.txt:</p>
       <Code lang="robots" title="robots.txt">{`User-agent: LuscaBot
 Disallow: /`}</Code>
-      <p>To slow it down instead, set a crawl delay in seconds; LUSCA uses it as the minimum interval between requests:</p>
+      <p>To slow it down instead, set <C>Crawl-delay</C> in seconds; LUSCA uses it as the minimum interval between requests:</p>
       <Code lang="robots" title="robots.txt">{`User-agent: LuscaBot
 Crawl-delay: 10`}</Code>
       <p>For a single page, either of these keeps it out of the dataset:</p>
       <Code lang="html" title="html / http">{`<meta name="luscabot" content="noindex, nofollow">
 X-Robots-Tag: noindex`}</Code>
       <Callout kind="note" title="timing">
-        robots.txt is cached for up to {CRAWL.robotsTtlMin} minutes per origin, so a change takes effect within the hour on a running crawler. Pages
-        already stored stay in <C>dataset.jsonl</C> until removed by the operator; deletion requests go to the operator of the instance that crawled you.
+        robots.txt is cached for up to {CRAWL.robotsTtlMin} minutes per origin, so a change takes effect within the hour on a running server. Pages
+        already stored stay in <C>dataset.jsonl</C> until removed by the operator; deletion requests go to the operator of the instance that fetched your pages.
       </Callout>
 
       <H3 id="ethics-licenses" n="4.7">
@@ -194,7 +194,7 @@ X-Robots-Tag: noindex`}</Code>
       </H3>
       <p>
         Public is not the same as unlicensed. Several crypto forums publish posts under explicit content licenses — ethresear.ch, for example, uses CC
-        BY-NC-SA, which forbids commercial reuse. Discourse’s stock terms of service permit crawling for the purpose of public search indexes; a training
+        BY-NC-SA, which forbids commercial reuse. Discourse’s stock terms of service permit automated access for the purpose of public search indexes; a training
         dataset is a different use, and the license of the underlying posts still applies.
       </p>
       <p>
@@ -207,7 +207,7 @@ X-Robots-Tag: noindex`}</Code>
         manifest for share-alike sources. Not built yet.
       </Callout>
       <Callout kind="honest">
-        Nothing in the current code distinguishes licenses. The crawler does not read license notices, and SEPIA-0 trains on every accepted page
+        Nothing in the current code distinguishes licenses. The agents do not read license notices, and SEPIA-0 trains on every accepted page
         regardless of host. Per-link <C>rel="nofollow"</C> is not used to skip individual links (page-level nofollow is).
       </Callout>
     </>

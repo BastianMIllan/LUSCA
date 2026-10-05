@@ -1,6 +1,10 @@
-// Live connection to the LUSCA server. Falls back to replaying a recorded real
-// session (public/replay/session.json) when no server is reachable, so the site
-// always shows real crawl data.
+// Live connection to the LUSCA server (WebSocket /ws).
+//
+// Real data only. The store is filled by the server's 'hello' snapshot and the
+// stream after it; there is no fallback feed. While the server cannot be reached
+// the store is empty, `conn` is 'unreachable' and the UI shows "—" with the line
+// "Can't reach the LUSCA server — reconnecting…". When a live link drops, every
+// server-derived value is cleared at once so nothing stale is shown as current.
 //
 // Bandwidth: a tab that stays hidden for VITE_LUSCA_HIDDEN_CLOSE_S (default 60 s)
 // closes its socket and stops retrying; it reconnects the moment it is visible
@@ -8,10 +12,11 @@
 // re-registers on it). Reconnect delays carry ±VITE_LUSCA_RECONNECT_JITTER
 // (default 0.5 = ±50 %) random jitter so a server restart is not met by every
 // tab at the same instant.
-import type { ClientMsg, Hello, ServerMsg } from '@shared/protocol'
+import type { ClientMsg, ServerMsg } from '@shared/protocol'
+import type { PayoutsOverview } from '@shared/payouts'
 import { bus } from './bus'
+import { ingestPayoutOverview } from './payouts'
 import { useLive } from './store'
-import { startSynth, stopSynth } from './synth'
 
 function envNum(v: unknown, fallback: number, lo: number, hi: number): number {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
@@ -24,12 +29,12 @@ const HIDDEN_CLOSE_MS = envNum(import.meta.env.VITE_LUSCA_HIDDEN_CLOSE_S, 60, 0,
 const JITTER = envNum(import.meta.env.VITE_LUSCA_RECONNECT_JITTER, 0.5, 0, 0.9)
 /** Never park while GPU job traffic is this recent: an unanswered job counts as a failure. */
 const JOB_GRACE_MS = 15_000
+/** A socket that has not opened by then is abandoned and retried. */
+const OPEN_TIMEOUT_MS = 6000
 
 let ws: WebSocket | null = null
 let started = false
 let retry = 0
-let replayTimer: number | null = null
-let everLive = false
 let reconnectTimer: number | null = null
 let hiddenTimer: number | null = null
 let parked = false // socket closed on purpose because the tab is hidden
@@ -38,6 +43,19 @@ let lastJobAt = -Infinity
 function dispatch(msg: ServerMsg) {
   useLive.getState().apply(msg)
   bus.emit(msg)
+}
+
+/** Server data is gone (or was never there): empty the store and say why. */
+function goDark(conn: 'connecting' | 'unreachable') {
+  const st = useLive.getState()
+  if (st.conn === 'live') st.clear()
+  if (st.conn !== conn) st.setConn(conn)
+}
+
+/** { t: 'payout', overview } — narrow guard, independent of the ServerMsg union. */
+function isPayoutMsg(m: { t: string }): m is { t: 'payout'; overview: PayoutsOverview } {
+  const o = (m as { overview?: unknown }).overview
+  return m.t === 'payout' && !!o && typeof o === 'object'
 }
 
 function wsUrl() {
@@ -58,23 +76,23 @@ function scheduleReconnect(ms: number) {
 }
 
 function connect() {
-  // static builds have no server: go straight to the recorded replay
-  if (import.meta.env.VITE_STATIC === '1') {
-    void startReplay()
-    return
-  }
   // parked (hidden tab): the visibility handler reconnects; one socket at a time
   if (parked) return
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return
-  const st = useLive.getState()
-  // only show LINKING before we have anything to show; replay/SIM keep their label while we retry
-  if (!everLive && st.conn === 'connecting') st.setConn('connecting')
   let opened = false
-  const sock = new WebSocket(wsUrl())
+  let sock: WebSocket
+  try {
+    sock = new WebSocket(wsUrl())
+  } catch {
+    goDark('unreachable')
+    retry = Math.min(retry + 1, 6)
+    scheduleReconnect(withJitter(1000 * 2 ** Math.min(retry, 4)))
+    return
+  }
   ws = sock
   const giveUp = window.setTimeout(() => {
     if (!opened) sock.close()
-  }, 2500)
+  }, OPEN_TIMEOUT_MS)
 
   sock.onopen = () => {
     opened = true
@@ -82,35 +100,38 @@ function connect() {
     retry = 0
   }
   sock.onmessage = (ev) => {
-    let msg: ServerMsg
+    let raw: unknown
     try {
-      msg = JSON.parse(ev.data as string) as ServerMsg
+      raw = JSON.parse(ev.data as string)
     } catch {
       return
     }
-    if (msg.t === 'hello') {
-      stopReplay()
-      stopSynth()
-      everLive = true
-      useLive.getState().setConn('live')
-    } else if (msg.t === 'job') {
-      lastJobAt = performance.now()
+    if (!raw || typeof raw !== 'object' || typeof (raw as { t?: unknown }).t !== 'string') return
+    const msg = raw as { t: string }
+    if (isPayoutMsg(msg)) {
+      ingestPayoutOverview(msg.overview)
+      bus.emit(msg as unknown as ServerMsg)
+      return
     }
-    dispatch(msg)
+    const m = msg as ServerMsg
+    if (m.t === 'job') lastJobAt = performance.now()
+    dispatch(m)
+    // the snapshot is in the store before anything reads the link as live
+    if (m.t === 'hello' && useLive.getState().conn !== 'live') useLive.getState().setConn('live')
   }
   sock.onclose = () => {
     window.clearTimeout(giveUp)
     // a socket replaced by a newer one (e.g. closed while parking) must not touch state
     if (ws !== sock) return
     ws = null
-    // first failure without ever being live -> replay real recorded data meanwhile
-    if (!everLive && replayTimer === null) void startReplay()
-    else if (everLive && useLive.getState().conn === 'live') useLive.getState().setConn('connecting')
-    if (parked) return // hidden tab: reconnect when visible again
+    if (parked) {
+      goDark('connecting') // hidden tab: reconnect when visible again
+      return
+    }
+    goDark('unreachable')
     retry = Math.min(retry + 1, 6)
-    // retry quickly after a live drop; back off to 30 s while replaying/simulating
-    const delay = everLive ? 1000 * 2 ** Math.min(retry, 4) : Math.min(30_000, 2000 * 2 ** retry)
-    scheduleReconnect(withJitter(delay))
+    // 2, 4, 8, 16, 16 … s (± jitter)
+    scheduleReconnect(withJitter(1000 * 2 ** Math.min(retry, 4)))
   }
   sock.onerror = () => sock.close()
 }
@@ -131,7 +152,8 @@ function park() {
     reconnectTimer = null
   }
   // onclose sees `parked` and does not schedule a retry
-  ws?.close(1000, 'tab hidden')
+  if (ws) ws.close(1000, 'tab hidden')
+  else goDark('connecting')
 }
 
 function onVisibility() {
@@ -153,13 +175,7 @@ function onVisibility() {
 export function startLive() {
   if (started) return
   started = true
-  if (new URLSearchParams(location.search).has('synth')) {
-    useLive.getState().setConn('offline')
-    startSynth(dispatch)
-    return
-  }
-  // static builds have no socket to park; the replay keeps running regardless
-  if (import.meta.env.VITE_STATIC !== '1' && typeof document !== 'undefined') {
+  if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibility)
     onVisibility() // opened in a background tab: start the clock now
   }
@@ -177,79 +193,4 @@ export function send(msg: ClientMsg): boolean {
 
 export function isLive() {
   return useLive.getState().conn === 'live'
-}
-
-// ─── replay ─────────────────────────────────────────────────
-
-interface ReplayFile {
-  hello: Hello
-  events: { dt: number; msg: ServerMsg }[]
-}
-
-let replayData: ReplayFile | null = null
-
-async function startReplay() {
-  if (useLive.getState().conn === 'live') return
-  try {
-    if (!replayData) {
-      const res = await fetch(`${import.meta.env.BASE_URL}replay/session.json`)
-      if (!res.ok) throw new Error('no replay')
-      replayData = (await res.json()) as ReplayFile
-    }
-  } catch {
-    // no server, no recording: run the labelled synthetic feed so the site still breathes
-    useLive.getState().setConn('offline')
-    startSynth(dispatch)
-    return
-  }
-  if (useLive.getState().conn === 'live') return
-  useLive.getState().setConn('replay')
-  playFrom(replayData)
-}
-
-function playFrom(data: ReplayFile) {
-  const t0 = performance.now()
-  const now = Date.now()
-  const shift = now - data.hello.serverTime
-  dispatch({ ...data.hello, mode: 'replay', serverTime: now })
-  let i = 0
-  const step = () => {
-    replayTimer = null
-    if (useLive.getState().conn === 'live') return
-    const elapsed = performance.now() - t0
-    while (i < data.events.length && data.events[i].dt <= elapsed) {
-      dispatch(retime(data.events[i].msg, shift))
-      i++
-    }
-    if (i >= data.events.length) {
-      replayTimer = window.setTimeout(() => playFrom(data), 1500)
-      return
-    }
-    replayTimer = window.setTimeout(step, Math.max(16, Math.min(250, data.events[i].dt - elapsed)))
-  }
-  step()
-}
-
-// shift recorded timestamps so "ago" labels read naturally during replay
-function retime(msg: ServerMsg, shift: number): ServerMsg {
-  switch (msg.t) {
-    case 'agent':
-      return { ...msg, agent: { ...msg.agent, since: msg.agent.since + shift } }
-    case 'trace':
-      return { ...msg, trace: { ...msg.trace, ts: msg.trace.ts + shift } }
-    case 'page':
-      return { ...msg, page: { ...msg.page, ts: msg.page.ts + shift } }
-    case 'reject':
-    case 'discover':
-      return { ...msg, ts: msg.ts + shift }
-    default:
-      return msg
-  }
-}
-
-function stopReplay() {
-  if (replayTimer !== null) {
-    window.clearTimeout(replayTimer)
-    replayTimer = null
-  }
 }

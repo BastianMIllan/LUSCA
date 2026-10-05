@@ -1,8 +1,7 @@
 // Small brutalist building blocks shared by the observatory and other pages.
 import type { ReactNode } from 'react'
 import type { AgentState } from '@shared/protocol'
-import { useTween } from '@/lib/hooks'
-import { fmtInt, fmtCompact } from '@/lib/format'
+import { fmtInt, fmtCompact, hasNum } from '@/lib/format'
 
 export const STATE_LABEL: Record<AgentState, string> = {
   idle: 'IDLE', seek: 'SEEK', fetch: 'FETCH', parse: 'PARSE', taste: 'TASTE', dedupe: 'DEDUPE',
@@ -25,19 +24,18 @@ export function StatePill({ state }: { state: AgentState }) {
   return <span className={`spill spill-${stateTone(state)}`}>{STATE_LABEL[state]}</span>
 }
 
-/** Big tabular number that eases between values. */
-export function Count({ value, compact = false, digits = 1 }: { value: number; compact?: boolean; digits?: number }) {
-  const v = useTween(value)
-  return <span className="num">{compact ? fmtCompact(v, digits) : fmtInt(v)}</span>
+/** Big tabular number, exactly as the server reported it. null → "—". */
+export function Count({ value, compact = false, digits = 1 }: { value: number | null; compact?: boolean; digits?: number }) {
+  return <span className="num">{compact ? fmtCompact(value, digits) : fmtInt(value)}</span>
 }
 
-export function Stat({ label, value, sub, compact, hot, suffix }: { label: string; value: number; sub?: ReactNode; compact?: boolean; hot?: boolean; suffix?: string }) {
+export function Stat({ label, value, sub, compact, hot, suffix }: { label: string; value: number | null; sub?: ReactNode; compact?: boolean; hot?: boolean; suffix?: string }) {
   return (
     <div className={`stat ${hot ? 'stat-hot' : ''}`}>
       <div className="label">{label}</div>
       <div className="stat-v">
         <Count value={value} compact={compact} />
-        {suffix && <span className="stat-suf">{suffix}</span>}
+        {suffix && hasNum(value) && <span className="stat-suf">{suffix}</span>}
       </div>
       {sub !== undefined && <div className="stat-sub mono">{sub}</div>}
     </div>

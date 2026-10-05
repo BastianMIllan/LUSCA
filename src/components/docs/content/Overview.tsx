@@ -6,21 +6,23 @@ import { C, Callout, H3, Table } from '../ui'
 
 const MAP: [string, string, string, string][] = [
   ['8 arms', 'sectors', 'Eight slices of the crypto web, each with its own seed pages, host rules and relevance prior.', 'shared/sectors.ts'],
-  ['suckers', 'agents', 'Autonomous crawl loops living on an arm. A sucker tastes what it touches: every page is relevance-scored before it is kept.', 'server/crawler/crawler.ts'],
+  ['suckers', 'agents', 'Autonomous fetch loops assigned to an arm. Every page an agent fetches is relevance-scored before it enters the corpus.', 'server/ingest/pipeline.ts'],
   ['mantle', 'coordinator + hub', 'The central process: frontier, politeness tables, neuron jobs, the INK ledger and the socket that fans events out.', 'server/index.ts · server/http.ts · server/neurons/'],
   ['ink · sepia', 'SEPIA', 'The language model trained on what the arms bring back. Sepia is cephalopod ink.', 'server/trainer/'],
-  ['neurons', 'GPUs', 'Browser tabs (WebGPU) or desktop processes that do verifiable work for the crawl and receive INK.', 'src/lib/gpu/ · server/neurons/'],
+  ['neurons', 'GPUs', 'Browser tabs (WebGPU) or desktop processes that do verifiable work for the data pipeline and receive INK.', 'src/lib/gpu/ · server/neurons/'],
   ['depth', 'tiers (zones)', 'GPU classes from a 10-second matmul benchmark, named after ocean layers: EPI · MESO · BATHY · ABYSSO · HADAL.', 'ZONES in shared/protocol.ts'],
 ]
 
-type Status = 'live' | 'next' | 'research'
+type Status = 'live' | 'built' | 'next' | 'research'
 const STATUS: [string, Status, string][] = [
-  [`${CRAWL.defaultAgents} genesis agents (3 per arm) fetching live pages, robots.txt honored, identified as LuscaBot`, 'live', 'server/crawler'],
+  [`${CRAWL.defaultAgents} genesis agents (3 per arm) fetching live pages, robots.txt honored, identified as LuscaBot`, 'live', 'server/ingest'],
   ['Relevance scoring against a weighted lexicon, exact-hash and 64-bit SimHash dedupe', 'live', 'lexicon.ts · simhash.ts'],
   ['Append-only dataset with url + host provenance on every line', 'live', 'server/data/dataset.jsonl'],
   [`${MODEL.name}: a ${fmtInt(MODEL.params)}-parameter character MLP, trained continuously on CPU, checkpointed`, 'live', 'server/trainer'],
   ['WebGPU detection, GEMM benchmark, zone assignment, near-duplicate jobs, CPU spot-check, INK ledger', 'live', 'src/lib/gpu · server/neurons'],
-  ['Replay of a recorded real session when no server is reachable; a labelled SIM feed as last resort', 'live', 'src/lib/live.ts'],
+  ['Wallet verification by one signed plain-text message; INK credited to a wallet only with a valid session token', 'live', 'server/auth'],
+  ['SOL payouts every period: pool split by INK among verified wallets, capped, persisted before sending; off until the treasury is funded (LUSCA_PAYOUTS)', 'built', 'server/payouts'],
+  ['No server reachable: the client says so, shows “—” for every number and reconnects with backoff', 'live', 'src/lib/live.ts'],
   ['License-aware dataset export: exclude non-commercial hosts from commercial licenses', 'next', 'not built'],
   ['SEPIA-1: GPT-style decoder (~124M params) trained by BATHY+ neurons', 'next', 'not started'],
   ['Stronger verification: redundancy, canaries, proof-of-inference, attestation', 'research', 'design only'],
@@ -31,13 +33,14 @@ export function Overview() {
   return (
     <>
       <p className="dlead">
-        LUSCA is a crawler swarm, a dataset, a language model and a compute network, running in one Node process you can start on a laptop. It reads a
+        LUSCA is a set of data agents, a corpus, a language model and a compute network, running in one Node process you can start on a laptop. It reads a
         narrow slice of the public web — DAO forums, protocol research, developer docs, standards, market dashboards, wikis, security write-ups and
         core-dev news — keeps the pages that score as crypto-relevant, and trains a small model on them while you watch.
       </p>
       <p>
-        Users can attach a GPU from a browser tab. It does real side work for the crawl — near-duplicate search over hashed word vectors — and the
-        coordinator re-computes part of every answer on the CPU before it credits <b>INK</b>, a testnet points balance. Every fetch, score, rejection,
+        Users can attach a GPU from a browser tab. It does real side work for the data pipeline — near-duplicate search over hashed word vectors — and the
+        coordinator re-computes part of every answer on the CPU before it credits <b>INK</b>: points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified
+        wallets. Every fetch, score, rejection,
         training step and verdict is broadcast as it happens. The Live page animates nothing that did not happen.
       </p>
 
@@ -74,7 +77,7 @@ export function Overview() {
         Real today vs roadmap
       </H3>
       <p>
-        The project is on testnet. “Live” below means the code exists in this repository and runs when you start the server. Everything else is labelled
+        “Live” below means the code exists in this repository and runs when you start the server. Everything else is labelled
         for what it is.
       </p>
       <Table label="Implementation status">
@@ -90,7 +93,7 @@ export function Overview() {
             <tr key={what}>
               <td>{what}</td>
               <td>
-                <span className={`tag ${st === 'live' ? 'hot' : st === 'next' ? 'solid' : ''}`}>{st}</span>
+                <span className={`tag ${st === 'live' ? 'hot' : st === 'next' || st === 'built' ? 'solid' : ''}`}>{st}</span>
               </td>
               <td className="mono dim small">{where}</td>
             </tr>
@@ -103,7 +106,7 @@ export function Overview() {
       </H3>
       <ul className="dlist">
         <li>
-          <b>Not a general web crawler.</b> It starts from {SECTORS.reduce((n, s) => n + s.seeds.length, 0)} seed pages on 8 arms and admits at most{' '}
+          <b>Not a general web index.</b> It starts from {SECTORS.reduce((n, s) => n + s.seeds.length, 0)} seed pages on 8 arms and admits at most{' '}
           {CRAWL.maxAdmittedHosts} new hosts per process. It does not render JavaScript.
         </li>
         <li>
@@ -111,8 +114,8 @@ export function Overview() {
           crypto-flavoured babble. That is the honest output of a model this size.
         </li>
         <li>
-          <b>Not a token.</b> INK is a number in <C>ledger.json</C> on the operator’s server. It is not transferable, not a security and carries no promise
-          of payment. See <Link to="/docs/economics">10 · economics</Link>.
+          <b>Not a token.</b> INK is a number in <C>ledger.json</C> on the operator’s server. It is not transferable, not a security and carries no guaranteed
+          amount. See <Link to="/docs/economics">10 · economics</Link>.
         </li>
         <li>
           <b>Not decentralized yet.</b> One coordinator issues jobs, verifies results and keeps the ledger. Users trust that operator.
@@ -120,7 +123,7 @@ export function Overview() {
       </ul>
 
       <Callout kind="honest">
-        SEPIA-0 exists to prove the loop closes in public — crawl → clean → train → sample, continuously, with the loss curve on screen. It is not the
+        SEPIA-0 exists to prove the loop closes in public — fetch → clean → train → sample, continuously, with the loss curve on screen. It is not the
         product. The dataset and the verification machinery are.
       </Callout>
     </>

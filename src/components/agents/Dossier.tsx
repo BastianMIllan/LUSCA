@@ -7,14 +7,15 @@ import { SECTORS } from '@shared/sectors'
 import { Creature } from '@/components/creature/Creature'
 import { Meter, Stat, StateDot, StatePill, stateTone } from '@/components/obs/parts'
 import { Terms } from '@/components/docs/pagekit'
+import { connLed } from '@/components/ui/conn'
 import { useNow, useSampled } from '@/lib/hooks'
-import type { RejectEvent } from '@/lib/store'
+import { CONN_LABEL, CONN_TEXT, type RejectEvent } from '@/lib/store'
 import { fmtInt, shortUrl } from '@/lib/format'
 import { shortAddr } from '@/lib/wallet'
 import { PagesSwallowed } from './PagesSwallowed'
 import { StageClock, TasteHistory } from './Rhythm'
 import { TraceTimeline } from './TraceTimeline'
-import { LADDER, STAGE, TASTE_MIN, WORKING, acceptRate, byCode, cleanHost, connShort, readableTitle, traceKey, useSettledConn } from './util'
+import { LADDER, STAGE, TASTE_MIN, WORKING, acceptRate, byCode, cleanHost, readableTitle, traceKey } from './util'
 
 const CAP_TRACES = 800
 const CAP_PAGES = 200
@@ -113,7 +114,7 @@ function NotFound({ id, agents }: { id: string; agents: AgentInfo[] }) {
         </div>
         <h1 className="display">No such agent</h1>
         <p className="mono dim">
-          nothing with id “{id}” on any of the 8 arms ({total} agent{total === 1 ? '' : 's'} reporting). it may not exist, or this feed hasn’t met it yet.
+          nothing with id “{id}” on any of the 8 arms ({total} agent{total === 1 ? '' : 's'} reporting). it may not exist, or it was retired.
         </p>
         <Link to="/agents" className="btn primary lg">
           ← all agents
@@ -144,7 +145,6 @@ export function Dossier({ idParam }: { idParam: string }) {
   const id = /^\d{1,6}$/.test(idParam) ? Number(idParam) : NaN
   const agents = useSampled((s) => s.agents, 150)
   const conn = useSampled((s) => s.conn, 400)
-  const mode = useSettledConn()
   const traceMap = useSampled((s) => s.agentTraces, 200)
   const pagesAll = useSampled((s) => s.pages, 400)
   const rejectsAll = useSampled((s) => s.rejects, 500)
@@ -252,10 +252,10 @@ export function Dossier({ idParam }: { idParam: string }) {
   }, [traces, pages])
 
   if (!agent) {
-    if (agents.length === 0) {
+    if (conn !== 'live' || agents.length === 0) {
       return (
         <div className="ag dos-wait">
-          <span className="label caret">connecting — waiting for the agent list</span>
+          <span className="label caret">{conn === 'live' ? 'waiting for the agent list' : CONN_TEXT[conn]}</span>
         </div>
       )
     }
@@ -263,10 +263,10 @@ export function Dossier({ idParam }: { idParam: string }) {
   }
 
   const sec = SECTORS[agent.sector]
-  // lifetime counters, never lower than what this dossier has watched (see withSeen)
-  const kept = Math.max(agent.pages, pages.length)
-  const tokens = Math.max(agent.tokens, pages.reduce((n, p) => n + p.tokens, 0))
-  const dropped = Math.max(agent.rejected, rejects.length)
+  // lifetime counters, as the server reports them
+  const kept = agent.pages
+  const tokens = agent.tokens
+  const dropped = agent.rejected
   const acc = acceptRate({ pages: kept, rejected: dropped })
   const lastTaste = agent.lastScore ?? (tastes.length ? tastes[tastes.length - 1] : null)
   const avgTaste = tastes.length ? tastes.reduce((a, b) => a + b, 0) / tastes.length : null
@@ -316,8 +316,8 @@ export function Dossier({ idParam }: { idParam: string }) {
         <div className="dos-viz brackets">
           <Creature variant="mini" selected={agent.id} />
           <div className="dos-hud mono">
-            <span className={`led ${live ? 'on pulse' : 'white pulse'}`} />
-            {connShort(mode)} · {agent.code} HIGHLIGHTED
+            <span className={connLed(conn)} />
+            {CONN_LABEL[conn]} · {agent.code} HIGHLIGHTED
           </div>
           <div className="dos-viz-foot mono">
             <span>
@@ -424,7 +424,7 @@ export function Dossier({ idParam }: { idParam: string }) {
             <Stat label="tokens" value={tokens} compact />
             <Stat label="dropped" value={dropped} />
             <Stat label="errors" value={agent.errors} />
-            <Stat label="kept rate" value={acc === null ? 0 : acc * 100} suffix="%" sub={acc === null ? 'no pages judged yet' : `${kept + dropped} page${kept + dropped === 1 ? '' : 's'} judged`} />
+            <Stat label="kept rate" value={acc === null ? null : acc * 100} suffix="%" sub={acc === null ? 'no pages judged yet' : `${kept + dropped} page${kept + dropped === 1 ? '' : 's'} judged`} />
             <div className="stat">
               <div className="label">avg taste score</div>
               <div className={`stat-v num ${avgTaste !== null && avgTaste < TASTE_MIN ? 'dim' : ''}`}>{avgTaste === null ? '—' : avgTaste.toFixed(2)}</div>

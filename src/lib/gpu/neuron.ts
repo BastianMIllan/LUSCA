@@ -8,11 +8,14 @@
  *                   CPU first. Median GFLOPS → zone via zoneFor() (EPI…HADAL).
  *                   No WebGPU, or a GPU that fails validation → JS CPU benchmark
  *                   and CPU backend.
- *   3. start({wallet})  Starts ONE work loop (benchmarks first if needed):
- *      LIVE  (coordinator websocket is up — useLive conn === 'live', i.e. isLive()):
- *        neuron.register {label, zone, gflops, kind:'browser', wallet, adapter}
+ *   3. start()      Starts ONE work loop (benchmarks first if needed). Work only
+ *                   happens while the coordinator websocket is up (useLive conn
+ *                   === 'live'); otherwise the loop waits for it — no jobs, no INK.
+ *        neuron.register {label, zone, gflops, kind:'browser', wallet, adapter, auth}
  *          (adapter carries a persistent anonymous deviceId, so INK accrues to
- *          this browser on the coordinator's ledger even without a wallet)
+ *          this browser on the coordinator's ledger without a wallet; `auth` is
+ *          the wallet sign-in token (src/lib/wallet.ts) and is the only thing
+ *          that links the neuron's INK to a wallet)
  *          → 'neuron.ok' gives our neuronId
  *        loop: job.request → 'job' (SimJob, base64 Float32 vectors)
  *              → SimKernel.run on the GPU (near-ties re-scored on the CPU so
@@ -21,15 +24,11 @@
  *        'corpus warming up' → the coordinator keeps our request queued; we
  *        wait for the pushed job. Other {t:'error'}s → exponential backoff
  *        (or the coordinator's "retry in N s" hint).
- *        Socket reconnect ('hello') → re-register automatically. A job that is
+ *        Socket reconnect ('hello') → re-register automatically. A wallet
+ *        verification change → re-register on the same socket between jobs
+ *        (the coordinator keeps counters and any job in flight). A job that is
  *        already queued is always finished, even while paused, because an
  *        unanswered job counts as a failure server-side.
- *      LOCAL (replay / offline — no coordinator):
- *        jobs are built from REAL crawled text already in the store
- *        (useLive pages → vectorize), padded with random unit vectors to the
- *        zone's job size, run on the GPU, self-verified on 4 rows against
- *        bestMatchesCPU, and credited an "unverified" local INK estimate.
- *        The log says so explicitly. Switches to LIVE when the server appears.
  *   4. pause() / resume() / stop(). The loop also pauses while the tab is
  *      hidden (visibilitychange) and resumes when it is visible again.
  *
@@ -40,13 +39,14 @@
  */
 import { create } from 'zustand'
 import { ZONES, zoneFor } from '@shared/protocol'
-import type { InkEvent, NeuronInfo, SimJob, Zone } from '@shared/protocol'
+import type { ClientMsg, InkEvent, NeuronInfo, SimJob, Zone } from '@shared/protocol'
+import type { AuthSession } from '@shared/payouts'
 import { b64ToF32 } from '@shared/b64'
-import { VEC_DIM, vectorize } from '@shared/vectorize'
 import { send } from '@/lib/live'
 import { bus } from '@/lib/bus'
 import { useLive } from '@/lib/store'
-import { useWallet } from '@/lib/wallet'
+import { refreshWalletPayouts } from '@/lib/payouts'
+import { authToken, useWallet, verifiedWallet } from '@/lib/wallet'
 import { acquireDevice, detectGpu } from './detect'
 import type { GpuDetect } from './detect'
 import { cpuBenchmark, runBenchmark } from './bench'
@@ -66,8 +66,13 @@ export type NeuronStatus =
   | 'paused'
   | 'error'
 
-export type NeuronMode = 'live' | 'local'
 export type NeuronBackend = 'webgpu' | 'cpu'
+
+/**
+ * neuron.register plus the wallet sign-in token. `auth` is part of the shared protocol
+ * (shared/protocol.ts); the intersection keeps this file compiling against either version.
+ */
+type RegisterMsg = Extract<ClientMsg, { t: 'neuron.register' }> & { auth?: string | null }
 
 export interface NeuronBench {
   gflops: number
@@ -96,13 +101,6 @@ export interface NeuronHistoryPoint {
   verified: boolean
   /** Job id (lets late INK events patch the point). */
   id: string
-  /** true for LOCAL-mode jobs (self-verified, unverified INK estimate). */
-  local: boolean
-}
-
-export interface NeuronStartOptions {
-  /** Wallet INK is attributed to. Defaults to the connected wallet (useWallet). */
-  wallet?: string | null
 }
 
 export interface NeuronState {
@@ -114,20 +112,18 @@ export interface NeuronState {
   backend: NeuronBackend | null
   zone: Zone | null
   neuronId: string | null
-  mode: NeuronMode
+  /** Verified wallet the current registration credits (null = this device's account). */
   wallet: string | null
-  /** Jobs completed (results sent in LIVE mode; computed in LOCAL mode). */
+  /** Job results sent to the coordinator. */
   jobs: number
-  /** LIVE: jobs the coordinator verified. LOCAL: jobs whose 4-row CPU self-check passed. */
+  /** Jobs the coordinator verified. */
   verified: number
-  /** LIVE: jobs the coordinator rejected. LOCAL: self-check failures. */
+  /** Jobs the coordinator rejected. */
   failed: number
   /** Total FLOPs of completed jobs (2·rows·cols·dim each). */
   flops: number
-  /** Total INK: server-awarded for our neuronId plus any local estimate. */
+  /** INK the coordinator awarded to this neuron in this page session (its 'ink' events). */
   ink: number
-  /** Portion of `ink` that is an unverified LOCAL-mode estimate. */
-  inkLocal: number
   lastJob: NeuronLastJob | null
   /** Last 60 jobs, oldest → newest (chronological, for charts). */
   history: NeuronHistoryPoint[]
@@ -138,7 +134,7 @@ export interface NeuronState {
   // Actions (same functions as the module-level exports below).
   runDetect: () => Promise<GpuDetect>
   benchmark: () => Promise<NeuronBench | null>
-  start: (opts?: NeuronStartOptions) => Promise<void>
+  start: () => Promise<void>
   pause: () => void
   resume: () => void
   stop: () => Promise<void>
@@ -151,40 +147,17 @@ const LOG_CAP = 80
 const INK_WAIT_MS = 3000
 const JOB_WAIT_MS = 12000
 const REGISTER_WAIT_MS = 6000
-const LOCAL_PACE_MS = 900 // min interval between LOCAL jobs (no coordinator to pace us)
-const LIVE_MIN_GAP_MS = 150 // min interval between LIVE job requests
-const CONNECTING_GRACE_MS = 20000 // how long to wait for a dropped socket before going LOCAL
-/** Cosine at/above which LOCAL mode reports two crawled pages as near-duplicates (coordinator DUP_THRESHOLD). */
-const LOCAL_DUP_THRESHOLD = 0.92
-
-/**
- * LOCAL-mode job sizes per zone (rows × cols, dim = VEC_DIM) — the same shapes
- * the coordinator issues (server/neurons/coordinator.ts JOB_ROWS / JOB_COLS).
- */
-export const LOCAL_JOB_SIZES: Record<Zone, { rows: number; cols: number }> = {
-  EPI: { rows: 16, cols: 512 },
-  MESO: { rows: 32, cols: 1024 },
-  BATHY: { rows: 64, cols: 2048 },
-  ABYSSO: { rows: 128, cols: 4096 },
-  HADAL: { rows: 256, cols: 8192 },
-}
-
-/**
- * Estimated INK for LOCAL work, using the coordinator's published rate
- * (server/neurons/coordinator.ts inkFor): 1 INK per 100 MFLOP, +15% per depth
- * zone, minimum 0.01. Never sent anywhere — display only, marked unverified.
- */
-export function estimateInk(flops: number, zone: Zone): number {
-  const zi = Math.max(0, ZONES.findIndex((z) => z.zone === zone))
-  return Math.max(0.01, Math.round((flops / 1e8) * (1 + 0.15 * zi) * 100) / 100)
-}
+const LIVE_MIN_GAP_MS = 150 // min interval between job requests
+const SERVER_WAIT_MS = 10000 // re-check interval while the LUSCA server is unreachable
+/** A registration refusal that is about the wallet sign-in token itself. */
+const AUTH_REFUSED_RE = /\b(auth|token|sign-?in|signature)\b/i
 
 const DEVICE_ID_KEY = 'lusca.deviceId'
 let deviceIdCache: string | null = null
 /**
  * Stable anonymous id for this browser (localStorage, falls back to a
  * per-session id). The coordinator keys the INK ledger by it when no wallet is
- * connected, so balances survive reloads. Matches /^[A-Za-z0-9_-]{6,64}$/.
+ * verified, so balances survive reloads. Matches /^[A-Za-z0-9_-]{6,64}$/.
  */
 export function neuronDeviceId(): string {
   if (deviceIdCache) return deviceIdCache
@@ -250,21 +223,19 @@ export const useNeuron = create<NeuronState>(() => ({
   backend: null,
   zone: null,
   neuronId: null,
-  mode: 'local',
   wallet: null,
   jobs: 0,
   verified: 0,
   failed: 0,
   flops: 0,
   ink: 0,
-  inkLocal: 0,
   lastJob: null,
   history: [],
   log: [],
   error: null,
   runDetect: () => detect(),
   benchmark: () => benchmark(),
-  start: (opts?: NeuronStartOptions) => start(opts),
+  start: () => start(),
   pause: () => pause(),
   resume: () => resume(),
   stop: () => stop(),
@@ -308,15 +279,17 @@ const wakers = new Set<() => void>() // pause-gate waiters
 
 let connEpoch = 0 // bumped on every server 'hello' (new socket ⇒ registration lost)
 let regEpoch = -1 // epoch our neuronId belongs to
+let regAuth: string | null = null // sign-in token the current registration was made with
+let reauthAt = 0 // earliest time (ms epoch) to retry a refused wallet re-registration
 let errStreak = 0
 let warmingUp = false // coordinator said "corpus warming up"; our request is queued server-side
 let lastLiveJobAt = 0
-let connectingSince = 0
 let wasLiveThisSession = false
 
 let jobWaiter: ((job: SimJob) => void) | null = null
 let lateJob: SimJob | null = null
-let lateJobWaker: (() => void) | null = null // cuts a LIVE backoff short when a queued job lands
+let lateJobWaker: (() => void) | null = null // cuts a backoff short when a queued job lands
+let reauthWaker: (() => void) | null = null // cuts a job wait short when the wallet sign-in changes
 const sentJobs = new Set<string>() // jobs we returned results for (ink attribution)
 const creditedJobs = new Set<string>() // jobs whose INK we already counted
 const recentInk = new Map<string, InkEvent>() // jobId → event (handles ink-before-wait races)
@@ -324,17 +297,53 @@ const inkWaiters = new Map<string, (ev: InkEvent) => void>()
 let sessionOffs: Array<() => void> = []
 let visibilityBound = false
 
-// LOCAL-mode caches
-const pageVecs = new Map<string, Float32Array>()
-let randomPool: Float32Array | null = null
-let localCursor = 0
-let localAnnounced = false // LOCAL-mode banner logged for this stretch of local work
-const loggedDupes = new Set<string>()
-
 // Every server greeting means a (re)connected socket.
 bus.on('hello', () => {
   connEpoch++
 })
+
+/** The registration no longer matches the wallet sign-in (verified, changed or dropped). */
+const authStale = () => regAuth !== authToken()
+
+// Wallet verification changed: link this device's current-period INK to the new wallet and
+// re-register between jobs, so new INK is credited to the wallet right away.
+useWallet.subscribe((s, prev) => {
+  const tok = s.status === 'verified' ? (s.session?.token ?? null) : null
+  const before = prev.status === 'verified' ? (prev.session?.token ?? null) : null
+  if (tok === before) return
+  reauthAt = 0
+  if (tok && s.session) void linkDevice(s.session)
+  if (loopPromise && loopGen === gen && regEpoch === connEpoch && authStale()) reauthWaker?.()
+})
+
+/**
+ * Ask the server to move this device's INK from the current payout period to the newly
+ * verified wallet (POST /api/auth/link-device, idempotent). Best effort: servers that link
+ * on neuron.register instead answer 404, which is ignored.
+ */
+async function linkDevice(sess: AuthSession): Promise<void> {
+  let id: string | null = deviceIdCache
+  if (!id) {
+    try {
+      id = localStorage.getItem(DEVICE_ID_KEY)
+    } catch {
+      id = null
+    }
+  }
+  if (!id || !/^[A-Za-z0-9_-]{6,64}$/.test(id)) return // this browser never ran a neuron
+  try {
+    const res = await fetch('/api/auth/link-device', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: sess.token, deviceId: id }),
+    })
+    if (!res.ok) return
+    log(`linked this device to wallet ${sess.wallet.slice(0, 4)}…${sess.wallet.slice(-4)} for the current payout period`)
+    refreshWalletPayouts(sess.wallet)
+  } catch {
+    /* server unreachable: registering with the token still links new work */
+  }
+}
 // INK is credited even after stop(): an event for a result we already sent may
 // land a moment later (attribution via neuronId or our sent-job ids).
 bus.on('ink', (m) => {
@@ -417,17 +426,29 @@ function sleep(ms: number): Promise<void> {
   return waitFor<void>(Math.max(0, ms), undefined, () => [])
 }
 
-/** Like sleep(), but returns early if the coordinator pushes a job meanwhile. */
+/** Like sleep(), but returns early if the coordinator pushes a job or the wallet sign-in changes. */
 function sleepUntilJob(ms: number): Promise<void> {
   if (lateJob) return Promise.resolve()
   return waitFor<void>(Math.max(0, ms), undefined, (settle) => {
     lateJobWaker = () => settle(undefined)
+    reauthWaker = () => settle(undefined)
     return [
       () => {
         lateJobWaker = null
+        reauthWaker = null
       },
     ]
   })
+}
+
+/** Resolve when the LUSCA server connection is live (or after `ms`, or on stop()). */
+function waitForServer(ms: number): Promise<void> {
+  if (useLive.getState().conn === 'live') return Promise.resolve()
+  return waitFor<void>(ms, undefined, (settle) => [
+    useLive.subscribe((s) => {
+      if (s.conn === 'live') settle(undefined)
+    }),
+  ])
 }
 
 /** "… retry in 27 s" → 27000 ms (coordinator cooldown messages), else null. */
@@ -699,7 +720,7 @@ function waitInk(jobId: string): Promise<InkEvent | 'expired' | null> {
   })
 }
 
-// ─── LIVE mode ────────────────────────────────────────────────────────────
+// ─── jobs ─────────────────────────────────────────────────────────────────
 
 function backoffMs(): number {
   const base = Math.min(15000, 1500 * 2 ** Math.max(0, errStreak - 1))
@@ -730,48 +751,94 @@ function neuronLabel(): string {
   return d.label
 }
 
-type RegisterOutcome = { kind: 'ok'; neuron: NeuronInfo } | { kind: 'error'; msg: string } | { kind: 'timeout' }
+type RegisterOutcome = { kind: 'ok'; neuron: NeuronInfo; auth?: 'verified' | 'invalid' | 'none' } | { kind: 'error'; msg: string } | { kind: 'timeout' }
 
-async function register(myGen: number): Promise<boolean> {
+const short4 = (w: string) => `${w.slice(0, 4)}…${w.slice(-4)}`
+
+/**
+ * Register (or, with `reauth`, re-register on the same socket after a wallet verification
+ * change). The wallet sign-in token is the only thing that links INK to a wallet; without one
+ * the coordinator credits this device's account.
+ */
+async function register(myGen: number, reauth = false): Promise<boolean> {
   const s = get()
   const zone = s.zone ?? 'EPI'
   const gflops = s.bench?.gflops ?? 0
+  const auth = authToken()
+  const wallet = auth ? verifiedWallet() : null
+  const msg: RegisterMsg = {
+    t: 'neuron.register',
+    label: neuronLabel(),
+    zone,
+    gflops: Math.round(gflops * 10) / 10,
+    kind: 'browser',
+    wallet,
+    adapter: adapterRecord(),
+    auth,
+  }
   const res = await waitFor<RegisterOutcome>(
     REGISTER_WAIT_MS,
     { kind: 'timeout' },
     (settle) => [
-      bus.on('neuron.ok', (m) => settle({ kind: 'ok', neuron: m.neuron })),
-      bus.on('error', (m) => settle({ kind: 'error', msg: m.msg })),
-    ],
-    () =>
-      send({
-        t: 'neuron.register',
-        label: neuronLabel(),
-        zone,
-        gflops: Math.round(gflops * 10) / 10,
-        kind: 'browser',
-        wallet: s.wallet,
-        adapter: adapterRecord(),
+      bus.on('neuron.ok', (m) => settle({ kind: 'ok', neuron: m.neuron, auth: m.auth })),
+      bus.on('error', (m) => {
+        // A stale-result notice refers to an earlier job, not this registration.
+        if (/expired job/i.test(m.msg)) return
+        settle({ kind: 'error', msg: m.msg })
       }),
+    ],
+    () => send(msg),
     { kind: 'error', msg: 'socket not open' },
   )
   if (!alive(myGen)) return false
   if (res.kind === 'ok') {
     regEpoch = connEpoch
+    regAuth = auth
+    reauthAt = 0
     errStreak = 0
-    lateJob = null // anything queued belonged to a previous registration
-    set({ neuronId: res.neuron.id })
-    log(`registered neuron ${shortId(res.neuron.id)} · ${neuronLabel()} · ${zone} · ${fmtG(gflops)} GFLOPS${s.wallet ? ` · wallet ${s.wallet.slice(0, 4)}…${s.wallet.slice(-4)}` : ''}`)
+    // A fresh registration voids anything queued for the old socket; a re-registration on the
+    // same socket keeps its queued job (the coordinator still expects the answer).
+    if (!reauth) lateJob = null
+    // The server decides who is credited: 'invalid' = it refused the token (INK stays on this
+    // device); a server without the field credits the wallet it echoes back, if any.
+    const refused = !!auth && res.auth === 'invalid'
+    const credited = refused || res.auth === 'none' ? null : res.auth === 'verified' ? (res.neuron.wallet ?? wallet) : wallet
+    set({ neuronId: res.neuron.id, wallet: credited })
+    if (refused) {
+      log('the server did not accept the wallet sign-in — INK goes to this device until the wallet is verified again')
+      // regAuth stays the refused token, so the loop does not re-register with it again;
+      // invalidate() clears the token, which makes the registration stale once more (→ device).
+      useWallet.getState().invalidate('The LUSCA server did not accept this wallet sign-in. Verify the wallet again to receive SOL.')
+      return true
+    }
+    const to = credited ? `wallet ${short4(credited)} (verified)` : 'this device'
+    log(
+      reauth
+        ? `INK now goes to ${to}`
+        : `registered neuron ${shortId(res.neuron.id)} · ${neuronLabel()} · ${zone} · ${fmtG(gflops)} GFLOPS · INK goes to ${to}`,
+    )
     return true
   }
-  errStreak++
+  if (res.kind === 'error' && auth && AUTH_REFUSED_RE.test(res.msg)) {
+    // The server refused the sign-in token itself: drop it and register as this device.
+    log(`the server did not accept the wallet sign-in (${trunc(res.msg, 100)}) — INK goes to this device until the wallet is verified again`)
+    useWallet.getState().invalidate('The LUSCA server did not accept this wallet sign-in. Verify the wallet again to receive SOL.')
+    return false
+  }
   const wait = (res.kind === 'error' ? retryHintMs(res.msg) : null) ?? backoffMs()
+  if (reauth) {
+    // The current registration keeps working; try the switch again later.
+    reauthAt = Date.now() + wait
+    log(`wallet link ${res.kind === 'timeout' ? 'timed out' : `refused: ${trunc(res.msg, 120)}`} — retry in ${Math.round(wait / 1000)} s; jobs continue meanwhile`)
+    return false
+  }
+  errStreak++
   log(`registration ${res.kind === 'timeout' ? 'timed out' : `refused: ${trunc(res.msg, 120)}`} — retry in ${Math.round(wait / 1000)} s`)
   await sleep(wait)
   return false
 }
 
-type JobOutcome = { kind: 'job'; job: SimJob } | { kind: 'error'; msg: string } | { kind: 'timeout' }
+type JobOutcome = { kind: 'job'; job: SimJob } | { kind: 'error'; msg: string } | { kind: 'timeout' } | { kind: 'reauth' }
 
 function requestJob(): Promise<JobOutcome> {
   if (lateJob) {
@@ -787,6 +854,8 @@ function requestJob(): Promise<JobOutcome> {
     { kind: 'timeout' },
     (settle) => {
       jobWaiter = (job) => settle({ kind: 'job', job })
+      // The request stays queued server-side; a job pushed meanwhile is kept as lateJob.
+      reauthWaker = () => settle({ kind: 'reauth' })
       const offErr = bus.on('error', (m) => {
         // A stale-result notice refers to an earlier job, not this request.
         if (/expired job/i.test(m.msg)) return
@@ -796,6 +865,7 @@ function requestJob(): Promise<JobOutcome> {
         offErr,
         () => {
           jobWaiter = null
+          reauthWaker = null
         },
       ]
     },
@@ -817,15 +887,15 @@ function decodeJob(job: SimJob): { a: Float32Array; b: Float32Array } {
 }
 
 async function liveStep(myGen: number) {
-  if (get().mode !== 'live') {
-    set({ mode: 'live' })
-    log('coordinator online — LIVE mode: real dedupe jobs, server-verified INK')
-  }
   wasLiveThisSession = true
   if (regEpoch !== connEpoch || !get().neuronId) {
     if (get().neuronId) set({ neuronId: null })
     const ok = await register(myGen)
     if (!ok) return
+  } else if (authStale() && Date.now() >= reauthAt) {
+    // Wallet verified, switched or dropped since we registered: re-register between jobs.
+    await register(myGen, true)
+    if (!alive(myGen)) return
   }
 
   const gap = LIVE_MIN_GAP_MS - (performance.now() - lastLiveJobAt)
@@ -837,6 +907,7 @@ async function liveStep(myGen: number) {
 
   const out = await requestJob()
   if (!alive(myGen)) return // stopped while waiting (a job assigned now expires server-side)
+  if (out.kind === 'reauth') return // re-register first; the queued request (or job) carries over
   if (out.kind === 'timeout') {
     // The coordinator keeps the request queued (e.g. while the corpus warms up);
     // re-sending job.request is idempotent, and a pushed job ends the wait early.
@@ -906,216 +977,42 @@ async function liveStep(myGen: number) {
   const shape = `${rows}×${cols}×${dim}`
   const head = `job ${shortId(job.id)} · ${shape} · ${fmtGflop(flops)} GFLOP · ${fmtMs(res.ms)} ms${res.backend === 'cpu' ? ' (cpu)' : ''}`
   if (ev === 'expired') {
-    pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink: 0, verified: false, id: job.id, local: false })
+    pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink: 0, verified: false, id: job.id })
     log(`${head} · result arrived after the job expired (no INK)`)
   } else if (ev) {
-    pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink: ev.ink, verified: ev.verified, id: job.id, local: false })
+    pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink: ev.ink, verified: ev.verified, id: job.id })
     log(ev.verified ? `${head} · verified +${ev.ink.toFixed(2)} INK` : `${head} · rejected${ev.reason ? ` (${trunc(ev.reason, 60)})` : ''}`)
   } else {
-    pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink: 0, verified: false, id: job.id, local: false })
+    pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink: 0, verified: false, id: job.id })
     if (alive(myGen)) log(`${head} · sent, awaiting verification`)
   }
 }
 
-// ─── LOCAL mode ───────────────────────────────────────────────────────────
-
-/** Fill `out` (n×dim at offset) with random unit vectors (Box–Muller gaussians, normalised). */
-function fillRandomUnit(out: Float32Array, offset: number, n: number, dim: number) {
-  for (let i = 0; i < n; i++) {
-    const o = offset + i * dim
-    let norm = 0
-    for (let k = 0; k < dim; k += 2) {
-      const u = Math.random() || 1e-12
-      const v = Math.random()
-      const r = Math.sqrt(-2 * Math.log(u))
-      const x = r * Math.cos(2 * Math.PI * v)
-      const y = r * Math.sin(2 * Math.PI * v)
-      out[o + k] = x
-      norm += x * x
-      if (k + 1 < dim) {
-        out[o + k + 1] = y
-        norm += y * y
-      }
-    }
-    const inv = 1 / (Math.sqrt(norm) || 1)
-    for (let k = 0; k < dim; k++) out[o + k] *= inv
-  }
-}
-
-function pageVector(id: string, text: string): Float32Array {
-  let v = pageVecs.get(id)
-  if (!v) {
-    v = vectorize(text, VEC_DIM)
-    pageVecs.set(id, v)
-    if (pageVecs.size > 2000) {
-      const first = pageVecs.keys().next().value
-      if (first !== undefined) pageVecs.delete(first)
-    }
-  }
-  return v
-}
-
-interface LocalJob {
-  id: string
-  a: Float32Array
-  b: Float32Array
-  rows: number
-  cols: number
-  dim: number
-  realRows: number
-  realCols: number
-  rowTitles: string[]
-  colTitles: string[]
-  rowIds: string[]
-  colIds: string[]
-}
-
-function buildLocalJob(zone: Zone): LocalJob {
-  const dim = VEC_DIM
-  const { rows, cols } = LOCAL_JOB_SIZES[zone]
-  const pages = useLive.getState().pages.filter((p) => (p.title || p.excerpt || '').trim().length > 0)
-  const a = new Float32Array(rows * dim)
-  const b = new Float32Array(cols * dim)
-
-  // Rows: a rotating window over the real pages, so successive jobs cover the corpus.
-  const rowIds: string[] = []
-  const rowTitles: string[] = []
-  const used = new Set<string>()
-  // Rows get at most half of the real pages so there are always real columns to
-  // match them against (that is where genuine near-duplicates show up).
-  const nRows = Math.min(rows, Math.floor(pages.length / 2))
-  if (pages.length) localCursor %= pages.length
-  for (let i = 0; i < nRows; i++) {
-    const p = pages[(localCursor + i) % pages.length]
-    a.set(pageVector(p.id, `${p.title}\n${p.excerpt}`), i * dim)
-    rowIds.push(p.id)
-    rowTitles.push(p.title || p.url)
-    used.add(p.id)
-  }
-  localCursor += nRows
-  if (nRows < rows) fillRandomUnit(a, nRows * dim, rows - nRows, dim)
-
-  // Cols: every other real page, then a random unit-vector pool.
-  const colIds: string[] = []
-  const colTitles: string[] = []
-  let nCols = 0
-  for (const p of pages) {
-    if (nCols >= cols) break
-    if (used.has(p.id)) continue
-    b.set(pageVector(p.id, `${p.title}\n${p.excerpt}`), nCols * dim)
-    colIds.push(p.id)
-    colTitles.push(p.title || p.url)
-    nCols++
-  }
-  if (nCols < cols) {
-    const need = cols * dim
-    if (!randomPool || randomPool.length < need) {
-      const pool = new Float32Array(need)
-      fillRandomUnit(pool, 0, cols, dim)
-      randomPool = pool
-    } else {
-      // Refresh a slice each job so the padding is not static.
-      const refresh = Math.min(64, cols)
-      const at = Math.floor(Math.random() * (cols - refresh + 1))
-      fillRandomUnit(randomPool, at * dim, refresh, dim)
-    }
-    b.set(randomPool.subarray(nCols * dim, need), nCols * dim)
-  }
-  return { id: randomHex(8), a, b, rows, cols, dim, realRows: nRows, realCols: nCols, rowTitles, colTitles, rowIds, colIds }
-}
-
-async function localStep(myGen: number) {
-  const s0 = get()
-  if (!localAnnounced || s0.mode !== 'local') {
-    localAnnounced = true
-    // Any server registration died with the socket.
-    set({ mode: 'local', neuronId: null })
-    regEpoch = -1
-    const conn = useLive.getState().conn
-    log(
-      `no coordinator (${conn}) — LOCAL mode: jobs built from real crawled text in this tab, self-verified on the CPU; INK shown is an unverified estimate`,
-    )
-  }
-  const t0 = performance.now()
-  const zone = s0.zone ?? 'EPI'
-  const job = buildLocalJob(zone)
-  const res = await compute(myGen, job.a, job.b, job.rows, job.cols, job.dim, 4)
-  if (!alive(myGen)) return
-
-  const flops = 2 * job.rows * job.cols * job.dim
-  const gflopsEff = flops / (Math.max(res.ms, 0.001) * 1e6)
-  const ok = res.check.passed === res.check.checked
-  const ink = ok ? estimateInk(flops, zone) : 0
-  const s = get()
-  set({
-    jobs: s.jobs + 1,
-    flops: s.flops + flops,
-    verified: s.verified + (ok ? 1 : 0),
-    failed: s.failed + (ok ? 0 : 1),
-    ink: s.ink + ink,
-    inkLocal: s.inkLocal + ink,
-    lastJob: { id: job.id, rows: job.rows, cols: job.cols, dim: job.dim, ms: res.ms, gflopsEff },
-  })
-  pushHistory({ ts: Date.now(), ms: res.ms, gflopsEff, ink, verified: ok, id: job.id, local: true })
-  const real = job.realRows ? ` · ${job.realRows} real pages vs ${job.realCols}` : ' · no crawled pages yet (random vectors)'
-  log(
-    `local ${shortId(job.id)} · ${job.rows}×${job.cols}×${job.dim} · ${fmtGflop(flops)} GFLOP · ${fmtMs(res.ms)} ms${res.backend === 'cpu' ? ' (cpu)' : ''} · self-check ${res.check.passed}/${res.check.checked}${real} · ${ok ? `+${ink.toFixed(2)} INK (unverified est.)` : 'no INK'}`,
-  )
-
-  // Surface real semantic near-duplicates found among crawled pages.
-  let bestRow = -1
-  let bestSim = LOCAL_DUP_THRESHOLD
-  for (let r = 0; r < job.realRows; r++) {
-    const c = res.best[r]
-    if (c >= 0 && c < job.realCols && res.sim[r] > bestSim) {
-      const key = [job.rowIds[r], job.colIds[c]].sort().join('|')
-      if (loggedDupes.has(key)) continue
-      bestSim = res.sim[r]
-      bestRow = r
-    }
-  }
-  if (bestRow >= 0) {
-    const c = res.best[bestRow]
-    loggedDupes.add([job.rowIds[bestRow], job.colIds[c]].sort().join('|'))
-    capSet(loggedDupes, 500)
-    log(`near-duplicate ${bestSim.toFixed(3)} · "${trunc(job.rowTitles[bestRow], 48)}" ≈ "${trunc(job.colTitles[c], 48)}"`)
-  }
-
-  const rest = LOCAL_PACE_MS - (performance.now() - t0)
-  if (rest > 0) await sleep(rest)
-}
 // ─── the loop ─────────────────────────────────────────────────────────────
 
 async function runLoop(myGen: number) {
-  let waitingLogged = false
+  let waiting = false
   while (alive(myGen)) {
-    await gate(myGen) // returns early when a queued LIVE job must be finished
+    await gate(myGen) // returns early when a queued job must be finished
     if (!alive(myGen)) break
     try {
-      const conn = useLive.getState().conn
-      if (conn === 'live') {
-        connectingSince = 0
-        waitingLogged = false
+      if (useLive.getState().conn === 'live') {
+        if (waiting) log('LUSCA server reachable — resuming verified jobs')
+        waiting = false
         await liveStep(myGen)
-      } else if (conn === 'connecting') {
-        // Socket handshake in progress (first load) or reconnecting after a drop:
-        // give it a grace period before doing unverified LOCAL work.
-        if (!connectingSince) connectingSince = performance.now()
-        const grace = wasLiveThisSession ? CONNECTING_GRACE_MS : 4000
-        if (performance.now() - connectingSince < grace) {
-          if (!waitingLogged) {
-            waitingLogged = true
-            log(wasLiveThisSession ? 'connection to coordinator lost — waiting for it to come back…' : 'connecting to coordinator…')
-          }
-          await sleep(500)
-        } else {
-          await localStep(myGen)
-        }
       } else {
-        connectingSince = 0
-        waitingLogged = false
-        if (get().mode === 'live') localAnnounced = false
-        await localStep(myGen)
+        // No server, no work: jobs only come from (and are only checked and paid by) the server.
+        if (!waiting) {
+          waiting = true
+          regEpoch = -1 // the registration died with the socket
+          if (get().neuronId) set({ neuronId: null })
+          log(
+            wasLiveThisSession
+              ? "can't reach the LUSCA server — waiting for it to come back; no jobs run meanwhile"
+              : 'waiting for the LUSCA server — jobs start when it answers',
+          )
+        }
+        await waitForServer(SERVER_WAIT_MS)
       }
     } catch (e) {
       if (!alive(myGen)) break
@@ -1182,7 +1079,7 @@ function detachSession() {
 // ─── controller ───────────────────────────────────────────────────────────
 
 /** Start contributing. Benchmarks first if needed. No-op if already running. */
-export async function start(opts: NeuronStartOptions = {}): Promise<void> {
+export async function start(): Promise<void> {
   if (starting) return
   if (loopPromise && loopGen === gen) return // already running
   starting = true
@@ -1196,14 +1093,6 @@ export async function start(opts: NeuronStartOptions = {}): Promise<void> {
       if (!b) return
     }
     if (gen !== genAtCall) return // stop() was called while we were benchmarking
-    let wallet: string | null = opts.wallet !== undefined ? opts.wallet : null
-    if (opts.wallet === undefined) {
-      try {
-        wallet = useWallet.getState().address
-      } catch {
-        wallet = null
-      }
-    }
     const myGen = ++gen
     loopGen = myGen
     userPaused = false
@@ -1211,17 +1100,15 @@ export async function start(opts: NeuronStartOptions = {}): Promise<void> {
     errStreak = 0
     warmingUp = false
     lateJob = null
-    connectingSince = 0
     wasLiveThisSession = false
-    localAnnounced = false
     gpuStrikes = 0
     regEpoch = -1
+    regAuth = null
+    reauthAt = 0
     attachSession()
-    const conn = useLive.getState().conn
     set({
       status: hiddenPaused ? 'paused' : 'running',
-      wallet,
-      mode: conn === 'live' ? 'live' : 'local',
+      wallet: null,
       neuronId: null,
       error: null,
     })
@@ -1280,6 +1167,7 @@ export async function stop(): Promise<void> {
     }
   }
   regEpoch = -1
+  regAuth = null
   detachSession()
   set({ status: get().bench ? 'ready' : 'idle', neuronId: null })
   log('neuron stopped')

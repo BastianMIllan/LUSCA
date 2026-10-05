@@ -2,10 +2,10 @@ import { useMemo } from 'react'
 import { useNeuron } from '@/lib/gpu'
 import type { NeuronHistoryPoint, NeuronStatus } from '@/lib/gpu'
 import { useSampled } from '@/lib/hooks'
-import { useWallet } from '@/lib/wallet'
-import { fmtInt } from '@/lib/format'
+import { DASH, fmtInt } from '@/lib/format'
 import { Stage } from './Stage'
 import type { StageState } from './Stage'
+import { UNREACHABLE_TEXT, serverState } from './flow'
 import { fmtFlop, fmtG, shortId } from './util'
 
 const STATUS_TEXT: Record<NeuronStatus, string> = {
@@ -64,7 +64,7 @@ function Throughput({ history, bench }: { history: NeuronHistoryPoint[]; bench: 
               y={H - 10}
               width={slot * 0.64}
               height="8"
-              className={p.verified ? (p.local ? 'tp-tick tp-local' : 'tp-tick tp-ok') : 'tp-tick tp-bad'}
+              className={p.verified ? 'tp-tick tp-ok' : 'tp-tick tp-bad'}
             />
           ))}
         </svg>
@@ -73,9 +73,6 @@ function Throughput({ history, bench }: { history: NeuronHistoryPoint[]; bench: 
       <div className="tp-legend mono" aria-hidden="true">
         <span>
           <i className="tp-ok" /> verified by server
-        </span>
-        <span>
-          <i className="tp-local" /> checked locally
         </span>
         <span>
           <i className="tp-bad" /> failed
@@ -89,7 +86,7 @@ function logTone(line: string): string {
   if (/fail|error|rejected|lost|crash|refused|timed out/i.test(line)) return 'lg-err'
   if (/near-duplicate/i.test(line)) return 'lg-hot'
   if (/verified \+|\+\d.*INK/.test(line)) return 'lg-ok'
-  if (/^(neuron|registered|coordinator|no coordinator|benchmark|detected|paused|resumed|tab )/i.test(line)) return 'lg-sys'
+  if (/^(neuron|registered|coordinator|benchmark|detected|paused|resumed|tab |waiting|can't reach|lusca server|ink now goes|linked)/i.test(line)) return 'lg-sys'
   return ''
 }
 
@@ -110,7 +107,6 @@ function logKeys(log: string[]): string[] {
 
 export function DiveStage({ state }: { state: StageState }) {
   const status = useNeuron((s) => s.status)
-  const mode = useNeuron((s) => s.mode)
   const jobs = useNeuron((s) => s.jobs)
   const verified = useNeuron((s) => s.verified)
   const failed = useNeuron((s) => s.failed)
@@ -124,17 +120,16 @@ export function DiveStage({ state }: { state: StageState }) {
   const neuronId = useNeuron((s) => s.neuronId)
   const backend = useNeuron((s) => s.backend)
   const { start, pause, resume, stop } = useNeuron.getState()
-  const wallet = useWallet((s) => s.address)
   const conn = useSampled((s) => s.conn, 500)
 
   const running = status === 'running'
   const paused = status === 'paused'
   const active = running || paused
-  const liveConn = conn === 'live'
-  const effMode = active ? mode : liveConn ? 'live' : 'local'
+  const srv = serverState(conn)
+  const live = srv === 'live'
   const fl = fmtFlop(flops)
 
-  const onStart = () => void start({ wallet })
+  const onStart = () => void start()
 
   return (
     <Stage
@@ -170,8 +165,8 @@ export function DiveStage({ state }: { state: StageState }) {
             </ol>
             <div className="nd-actions dc-btns">
               {!active && (
-                <button type="button" className="btn primary lg" onClick={onStart} disabled={status === 'benchmarking' || state === 'locked'}>
-                  {jobs > 0 ? 'start again' : 'start verified jobs'}
+                <button type="button" className="btn primary lg" onClick={onStart} disabled={!live || status === 'benchmarking' || state === 'locked'}>
+                  {!live ? 'waiting for server' : jobs > 0 ? 'start again' : 'start verified jobs'}
                 </button>
               )}
               {running && (
@@ -190,15 +185,15 @@ export function DiveStage({ state }: { state: StageState }) {
                 </button>
               )}
             </div>
-            <div className={`dc-mode dc-mode-${effMode}`} role="status">
+            <div className={`dc-mode ${live ? 'dc-mode-live' : ''}`} role="status">
               <div className="dc-mode-h mono">
-                <span className={`led ${effMode === 'live' ? 'on pulse' : 'white'}`} aria-hidden="true" />
-                {effMode === 'live' ? 'live · checked by the server' : 'offline · local estimate'}
+                <span className={`led ${live ? 'on pulse' : 'white pulse'}`} aria-hidden="true" />
+                {live ? 'live · checked by the server' : srv === 'connecting' ? 'connecting to the server' : 'waiting for the server'}
               </div>
               <p>
-                {effMode === 'live'
+                {live
                   ? 'Jobs come from the LUSCA server, which re-checks every result before it writes INK to the ledger.'
-                  : `The server is unreachable (${conn === 'replay' ? 'replay mode' : conn === 'offline' ? 'demo feed' : 'connecting'}). Jobs are built from pages in this tab and checked here. INK shown is an estimate and is not saved.`}
+                  : `${srv === 'connecting' ? 'Connecting to the LUSCA server…' : UNREACHABLE_TEXT} Jobs come only from the server, so none run and no INK is counted until it answers.`}
               </p>
             </div>
           </div>
@@ -234,8 +229,8 @@ export function DiveStage({ state }: { state: StageState }) {
               <div className={`dt-v num ${failed > 0 ? 'dt-err' : ''}`}>{fmtInt(failed)}</div>
             </div>
             <div className="dt">
-              <div className="label">mode</div>
-              <div className="dt-v dt-mode">{effMode}</div>
+              <div className="label">server</div>
+              <div className="dt-v dt-mode">{live ? 'live' : srv === 'connecting' ? 'connecting' : DASH}</div>
             </div>
             <div className="dt">
               <div className="label">total work</div>

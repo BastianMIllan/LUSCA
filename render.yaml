@@ -56,3 +56,31 @@ services:
       # it when the Blueprint is created; leave it empty to keep the README pointer.
       - key: LUSCA_BOT_CONTACT
         sync: false
+      # Wallet sign-in: host named in the signed message; must match the public URL.
+      - key: LUSCA_PUBLIC_HOST
+        value: lusca.onrender.com
+      # HMAC key for 30-day wallet session tokens. Secret: enter in the dashboard (unset =
+      # generated once into LUSCA_DATA/auth.secret on the disk).
+      - key: LUSCA_AUTH_SECRET
+        sync: false
+      # SOL payouts (server/payouts): off | dryrun | live. Stay off until the treasury is funded.
+      - key: LUSCA_PAYOUTS
+        value: "off"
+      - key: LUSCA_SOLANA_RPC
+        value: https://api.mainnet-beta.solana.com
+      - key: LUSCA_PAYOUT_EVERY_H
+        value: "12"
+      - key: LUSCA_PAYOUT_SHARE
+        value: "0.5"
+      - key: LUSCA_PAYOUT_RESERVE_SOL
+        value: "0.05"
+      - key: LUSCA_PAYOUT_MAX_SOL
+        value: "5"
+      - key: LUSCA_PAYOUT_MAX_WALLET_SOL
+        value: "1"
+      - key: LUSCA_PAYOUT_MIN_SOL
+        value: "0.001"
+      # Treasury secret key (base58 or JSON byte array). Secret: enter in the dashboard only,
+      # never commit it. Required for LUSCA_PAYOUTS=live.
+      - key: LUSCA_TREASURY_SECRET
+        sync: false

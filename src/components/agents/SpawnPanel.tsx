@@ -7,10 +7,11 @@ import type { AgentInfo } from '@shared/protocol'
 import { SECTORS, agentCode } from '@shared/sectors'
 import { StatePill } from '@/components/obs/parts'
 import { useNow, useSampled } from '@/lib/hooks'
-import { fmtInt } from '@/lib/format'
+import { CONN_TEXT } from '@/lib/store'
+import { DASH, fmtInt } from '@/lib/format'
 import { shortAddr, useWallet } from '@/lib/wallet'
 import { ArmPicker } from './ArmPicker'
-import { MAX_AGENTS, NAME_RE, nextSlot, useSettledConn } from './util'
+import { MAX_AGENTS, NAME_RE, nextSlot } from './util'
 
 type Status =
   | { kind: 'idle' }
@@ -31,10 +32,9 @@ function nameProblem(name: string): string | null {
 export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; onSector: (s: number) => void; onSpawned: (a: AgentInfo) => void }) {
   const ids = useId()
   const conn = useSampled((s) => s.conn, 300)
-  const mode = useSettledConn()
   const agents = useSampled((s) => s.agents, 400)
   const sectors = useSampled((s) => s.sectors, 1000)
-  const { address, connect, connecting, error: walletErr } = useWallet()
+  const address = useWallet((w) => w.address)
   const [name, setName] = useState('')
   const [touched, setTouched] = useState(false)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
@@ -54,7 +54,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
   const sec = SECTORS[sector]
   const info = sectors.find((s) => s.id === sector)
   const onArm = agents.filter((a) => a.sector === sector).length
-  const code = agentCode(sector, nextSlot(agents, sector))
+  const code = live ? agentCode(sector, nextSlot(agents, sector)) : DASH
   const owner = address ?? 'anon'
 
   const spawned = status.kind === 'ok' ? (agents.find((a) => a.id === status.agent.id) ?? status.agent) : null
@@ -92,7 +92,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
         } else if (res.status === 503) {
           setStatus({ kind: 'error', msg: srv ?? 'server is starting — try again in a moment' })
         } else if (res.status >= 500 && !srv) {
-          setStatus({ kind: 'error', msg: `couldn't reach the crawler (HTTP ${res.status}) — is the server up?` })
+          setStatus({ kind: 'error', msg: `the server could not add the agent (HTTP ${res.status}) — retry shortly` })
         } else {
           setStatus({ kind: 'error', msg: srv ? `${srv} (HTTP ${res.status})` : `spawn failed (HTTP ${res.status})` })
         }
@@ -123,19 +123,14 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
   return (
     <div className="spn">
       <p className="spn-lede">
-        Spawning adds a new agent to the arm you pick; it starts reading that topic within seconds. <b>Free on testnet</b> — no payment, no signature.
+        Spawning adds a real agent to the arm you pick: it starts fetching real pages on that topic within seconds and feeds the same corpus. It is{' '}
+        <b>free and earns no INK</b> — INK is only for verified GPU work.
       </p>
 
       {!live && (
         <div className="spn-gate hatch" role="note">
           <span className="label">read-only</span>
-          <p>
-            {mode === 'connecting'
-              ? 'Linking to the crawler… spawning unlocks when the live server answers.'
-              : mode === 'replay'
-                ? "You're watching a replay of a recorded crawl. Spawning needs the live server, so the form is locked until the link is live."
-                : "No crawler reachable — this is the labelled synthetic feed. Spawning needs the live server, so the form is locked."}
-          </p>
+          <p>{CONN_TEXT[conn]} Spawning unlocks when the server answers.</p>
         </div>
       )}
 
@@ -144,7 +139,7 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
           <legend className="label">
             <span className="hot">01</span> · pick an arm
           </legend>
-          <ArmPicker value={sector} onChange={onSector} agents={agents} label="Arm for the new agent" />
+          <ArmPicker value={sector} onChange={onSector} agents={agents} label="Arm for the new agent" live={live} />
           <div className="spn-arm">
             <div className="spn-arm-h">
               <span className="spn-arm-r display">{sec.roman}</span>
@@ -156,15 +151,15 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
             <div className="spn-arm-k">
               <div>
                 <span className="label">agents</span>
-                <span className="num">{onArm}</span>
+                <span className="num">{live ? onArm : DASH}</span>
               </div>
               <div>
                 <span className="label">pages</span>
-                <span className="num">{fmtInt(info?.pages ?? 0)}</span>
+                <span className="num">{fmtInt(info?.pages)}</span>
               </div>
               <div>
                 <span className="label">frontier</span>
-                <span className="num">{fmtInt(info?.frontier ?? 0)}</span>
+                <span className="num">{fmtInt(info?.frontier)}</span>
               </div>
             </div>
           </div>
@@ -210,25 +205,15 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
           </span>
           <div className="spn-owner" aria-labelledby={`${ids}-owner`}>
             <span className={`spn-owner-v num ${address ? '' : 'dim'}`}>{address ? shortAddr(address) : 'anon'}</span>
-            {!address && (
-              <button type="button" className="btn ghost spn-owner-b" onClick={() => void connect()} disabled={connecting}>
-                {connecting ? 'linking…' : 'connect wallet'}
-              </button>
-            )}
           </div>
           <p className="spn-hint">
-            {walletErr && !address ? (
-              walletErr
-            ) : (
-              <>
-                Pages it keeps are listed under your name. Added agents are a free testnet demo and earn no INK; to earn, <Link to="/node">plug in a GPU</Link>. No signature, no transaction.
-              </>
-            )}
+            The owner field is a public label only: your connected wallet address if there is one, otherwise “anon”. Spawned agents earn no INK; to earn,{' '}
+            <Link to="/node">plug in a GPU</Link>. Spawning needs no wallet, no signature and no transaction.
           </p>
         </div>
 
         <button type="submit" className="btn primary lg spn-go" disabled={!canSubmit}>
-          {status.kind === 'sending' ? 'spawning…' : cooling > 0 ? `next spawn in ${cooling}s` : full ? `limit · ${MAX_AGENTS} agents` : `spawn ${code} →`}
+          {!live ? 'waiting for server' : status.kind === 'sending' ? 'spawning…' : cooling > 0 ? `next spawn in ${cooling}s` : full ? `limit · ${MAX_AGENTS} agents` : `spawn ${code} →`}
         </button>
 
         <div id={statusId} className="spn-status" role="status" aria-live="polite">
@@ -270,9 +255,11 @@ export function SpawnPanel({ sector, onSector, onSpawned }: { sector: number; on
       <div className="spn-hand">
         <div className="spn-hand-h">
           <span className="label">spawned by people</span>
-          <span className="label num">{byHand.length}</span>
+          <span className="label num">{live ? byHand.length : DASH}</span>
         </div>
-        {byHand.length === 0 ? (
+        {!live ? (
+          <p className="spn-hint">{CONN_TEXT[conn]}</p>
+        ) : byHand.length === 0 ? (
           <p className="spn-hint">No spawned agents yet — every agent so far is built-in.</p>
         ) : (
           <ul className="spn-hand-l">

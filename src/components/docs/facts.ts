@@ -4,24 +4,24 @@
 import type { Zone } from '@shared/protocol'
 import { ZONES } from '@shared/protocol'
 
-/** server/crawler/util.ts — USER_AGENT / ROBOTS_UA */
-export const USER_AGENT = 'LuscaBot/0.1 (+https://lusca.network/bot; research crawler; respects robots.txt)'
+/** server/ingest/util.ts — USER_AGENT / ROBOTS_UA (default: no LUSCA_BOT_URL / LUSCA_BOT_CONTACT set) */
+export const USER_AGENT = 'LuscaBot/0.1 (+https://lusca.onrender.com/docs/ethics; data agent; respects robots.txt)'
 export const ROBOTS_TOKEN = 'LuscaBot'
 
 export const CRAWL = {
-  // server/crawler/robots.ts
+  // server/ingest/robots.ts
   robotsTtlMin: 60,
   robotsPauseMin: 10,
   robotsTimeoutS: 10,
   robotsMaxKB: 512,
-  // server/crawler/hosts.ts
+  // server/ingest/hosts.ts
   minIntervalMs: 2000,
   errorsBeforeBackoff: 3,
   errorBackoffMin: 5,
-  // server/crawler/fetcher.ts
+  // server/ingest/fetcher.ts
   pageTimeoutS: 12,
   maxBodyMB: 2,
-  // server/crawler/crawler.ts
+  // server/ingest/pipeline.ts
   maxRedirects: 5,
   redirectWaitS: 4,
   retryAfterMinS: 60,
@@ -43,10 +43,10 @@ export const CRAWL = {
   reseedMin: 20,
   maxAgents: 64,
   defaultAgents: 24,
-  // server/crawler/frontier.ts
+  // server/ingest/frontier.ts
   perHostCap: 400,
   globalCap: 60_000,
-  // server/crawler/lexicon.ts (LEXICON_SIZE at runtime; singular + plural keys)
+  // server/ingest/lexicon.ts (LEXICON_SIZE at runtime; singular + plural keys)
   lexiconEntries: 926,
 } as const
 

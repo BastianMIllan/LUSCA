@@ -286,7 +286,7 @@ export class SimKernel {
   }
 
   private async runInner(a: Float32Array, b: Float32Array, rows: number, cols: number, dim: number): Promise<SimRun> {
-    if (this.destroyed) throw new Error('SimKernel was destroyed')
+    if (this.destroyed) throw new Error('GPU kernel was destroyed')
     checkArgs(a, b, rows, cols, dim)
     const t0 = performance.now()
     if (rows === 0) return { best: [], sim: [], ms: 0 }

@@ -1,6 +1,6 @@
-// Self-check for the taste gate (server/crawler/lexicon.ts).
+// Self-check for the taste gate (server/ingest/lexicon.ts).
 //
-//   npx tsx server/crawler/_taste.ts [dataset.jsonl]
+//   npx tsx server/ingest/_taste.ts [dataset.jsonl]
 //
 // 1. every CORE label exists in the lexicon,
 // 2. off-topic pages that share generic vocabulary with crypto are rejected,

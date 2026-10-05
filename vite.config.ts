@@ -6,7 +6,7 @@ const API = process.env.LUSCA_API ?? 'http://127.0.0.1:8787'
 
 export default defineConfig({
   plugins: [react()],
-  base: process.env.VITE_STATIC === '1' ? './' : '/',
+  base: '/',
   // Pre-bundle every client dependency in one pass. Lazy pages otherwise trigger late
   // re-optimisation, which can load two copies of React in dev ("Invalid hook call").
   optimizeDeps: {

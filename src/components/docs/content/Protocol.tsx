@@ -17,12 +17,13 @@ const SERVER: Row[] = [
   ['neurons', 'neurons: NeuronInfo[] (≤ 500)', 'on change (≤ 2/s) and every 5 s', 'all'],
   ['job', 'job: SimJob', 'answer to job.request', 'the assigned neuron'],
   ['ink', 'event: InkEvent', 'every verdict, pass or fail', 'all'],
-  ['neuron.ok', 'neuron: NeuronInfo', 'answer to neuron.register', 'that neuron'],
+  ['neuron.ok', 'neuron: NeuronInfo · auth: verified | invalid | none', 'answer to neuron.register', 'that neuron'],
+  ['payout', 'overview: PayoutsOverview', 'a payout period closes or a payout transaction confirms', 'all'],
   ['error', 'msg', 'a request could not be served', 'that client'],
 ]
 
 const CLIENT: [string, string, string][] = [
-  ['neuron.register', 'label · zone · gflops · kind · wallet · adapter', 'join the pool (or update identity on the same socket)'],
+  ['neuron.register', 'label · zone · gflops · kind · wallet · adapter · auth', 'join the pool (or update identity); auth = session token, the only way INK reaches a wallet'],
   ['job.request', '—', 'ask for one job; queued until a job is available'],
   ['job.result', 'result: SimResult { id, best[], sim[], ms }', 'answer the outstanding job'],
   ['neuron.leave', '—', 'leave the pool; the socket stays open as a viewer'],
@@ -39,6 +40,10 @@ const REST: [string, string, string, string][] = [
   ['POST', '/api/spawn', '{ name, owner, sector }', 'AgentInfo · 1 per 10 s per IP · name 2–16 of [a-z0-9-]'],
   ['GET', '/api/ledger', 'wallet (optional)', '{ updatedAt, totals, leaderboard } or { wallet, account }'],
   ['GET', '/api/neurons', '—', 'NeuronInfo[]'],
+  ['GET', '/api/auth/nonce', 'wallet', '{ nonce, message, expiresAt } · single-use nonce, 5 min TTL'],
+  ['POST', '/api/auth/verify', '{ wallet, nonce, signature }', '{ token, wallet, expiresAt } · ed25519 over the exact message · 30-day token'],
+  ['GET', '/api/payouts', '—', 'PayoutsOverview { mode, treasury, period, history, rules } · cached 5 s'],
+  ['GET', '/api/payouts/wallet/:address', '—', 'WalletPayouts: periods paid with amounts and tx signatures, current-period INK and estimated share'],
 ]
 
 export function Protocol() {

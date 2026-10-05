@@ -1,11 +1,13 @@
-# LUSCA — eight arms, one mind
+# LUSCA
 
-A living swarm of autonomous agents that reads the crypto web, keeps only signal, and trains a
-language model from scratch — while you watch every arm think. Plug in your GPU through the
-browser and earn INK for work the network can verify.
+Autonomous agents fetch public crypto web pages, score and deduplicate them, and append the
+accepted text to an open corpus. A small character-level language model (SEPIA-0) trains on that
+corpus continuously. Browser GPUs ("neurons") run near-duplicate jobs over the corpus; the server
+re-checks every job and credits INK for verified work.
 
-> LUSCA is a legendary giant octopus said to live in the blue holes of the Bahamas. Two-thirds of an
-> octopus's neurons live in its arms; each arm tastes, decides and grabs on its own. So do our agents.
+INK is points for verified GPU work. Each payout period, the payout pool is split by INK and paid
+in SOL to verified wallets. Earning INK needs no wallet; receiving SOL needs a wallet verified by
+one signed plain-text message.
 
 ## Run it
 
@@ -20,7 +22,7 @@ Open **http://localhost:5173**. `npm run dev` starts both:
 
 | process | port | what |
 |---|---|---|
-| `server` (tsx) | 8787 | crawler agents, SEPIA trainer, GPU neuron coordinator, REST + WebSocket |
+| `server` (tsx) | 8787 | data agents, SEPIA trainer, GPU neuron coordinator, payouts, REST + WebSocket |
 | `web` (vite) | 5173 | the app (proxies `/api` and `/ws` to 8787) |
 
 Production-style single process (builds the frontend and serves it from the API server):
@@ -44,7 +46,7 @@ out-of-range values are clamped.
 | `LUSCA_PACE` | `1` | visual pacing of agent steps (0 = full speed) |
 | `LUSCA_DATA` | `server/data` | dataset, model checkpoint, INK ledger, issuance log, denylist |
 | `LUSCA_REQUIRE_DISK` | off | `1` = refuse to boot unless `LUSCA_DATA` is on a different filesystem than the app (the mounted persistent disk) |
-| `LUSCA_SHUTDOWN_TIMEOUT_S` | `25` | force exit after this many seconds of graceful shutdown (above the crawler's 15 s drain) |
+| `LUSCA_SHUTDOWN_TIMEOUT_S` | `25` | force exit after this many seconds of graceful shutdown (above the agents' 15 s drain) |
 | `LUSCA_LEDGER_RESET` | off | `1` = start a fresh INK ledger when `ledger.json` is unreadable |
 | `LUSCA_CORS_ORIGINS` | empty | extra allowed origins, comma list |
 | `LUSCA_DATASET_MAX_MB` | `2048` | rotate `dataset.jsonl` into an archive past this size (0 = never) |
@@ -79,7 +81,7 @@ out-of-range values are clamped.
 `/api/health` always answers 200 (Render's check must not flap); problems are listed in
 `status` / `degraded[]` and logged as `[health] degraded: …` / `recovered`.
 
-**Crawler identity and opt-outs**
+**Agent identity and opt-outs**
 
 | var | default | |
 |---|---|---|
@@ -105,6 +107,25 @@ out-of-range values are clamped.
 | `LUSCA_ISSUANCE_LOG_KEEP` | `10` | rotated issuance archives kept (0 = all) |
 | `LUSCA_HASH_SALT` | `<LUSCA_DATA>/hash.salt` | salt for hashed device ids / IPs in public payloads and the issuance log; the file is created on first start — back it up with the ledger |
 
+**Wallet sign-in and payouts** (see [Payouts](#payouts))
+
+| var | default | |
+|---|---|---|
+| `LUSCA_AUTH_SECRET` | `<LUSCA_DATA>/auth.secret` | HMAC key for 30-day wallet session tokens; unset = generated once into the data dir (mode 0600). Changing it signs every wallet out |
+| `LUSCA_PUBLIC_HOST` | request `Host` header | host named in the sign-in message (`lusca.onrender.com` in production); the desktop neuron refuses a message for any other host |
+| `LUSCA_PAYOUTS` | `off` | `off` · `dryrun` (plan and publish each period, never sign or send) · `live` (send SOL) |
+| `LUSCA_SOLANA_RPC` | `https://api.mainnet-beta.solana.com` | Solana JSON-RPC endpoint |
+| `LUSCA_SOLANA_CLUSTER` | from the RPC URL | `mainnet-beta` · `devnet` · `custom` (Solscan links only) |
+| `LUSCA_TREASURY_SECRET` | empty | treasury secret key, base58 or a JSON array of 64 bytes. Required for `live`. Store it as a secret, never in the repo |
+| `LUSCA_TREASURY_ADDRESS` | empty | treasury address for balance reads without a key (`off` / `dryrun`) |
+| `LUSCA_PAYOUT_EVERY_H` | `12` | period length in hours, aligned to UTC (12 → 00:00 / 12:00 UTC); 0.01–720 |
+| `LUSCA_PAYOUT_SHARE` | `0.5` | share of (treasury balance − reserve − est. fees) paid per period |
+| `LUSCA_PAYOUT_RESERVE_SOL` | `0.05` | never spent (≥ 0.002) |
+| `LUSCA_PAYOUT_MAX_SOL` | `5` | pool cap per period |
+| `LUSCA_PAYOUT_MAX_WALLET_SOL` | `1` | cap per wallet per period; INK above it carries over |
+| `LUSCA_PAYOUT_MIN_SOL` | `0.001` | amounts below this carry over (≥ 0.0009) |
+| `LUSCA_AUTH` | empty | desktop neuron only: session token sent as `auth` in `neuron.register` (same as `--auth`) |
+
 **Client (read at build time by Vite)**
 
 | var | default | |
@@ -112,15 +133,11 @@ out-of-range values are clamped.
 | `VITE_LUSCA_HIDDEN_CLOSE_S` | `60` | a hidden tab closes its socket after this long and reconnects when visible (0 = never) |
 | `VITE_LUSCA_RECONNECT_JITTER` | `0.5` | ± random fraction on reconnect delays (max 0.9) |
 | `VITE_LUSCA_RELOAD_GUARD_S` | `60` | after a stale-deploy chunk error the page reloads once; a second automatic reload within this window is refused |
-| `VITE_STATIC` | unset | `1` = static replay build (`npm run build:static`) |
 
 ### Other commands
 
 ```bash
 npm run typecheck                       # client + server
-npm run record                          # record 150 s of the live feed → public/replay/session.json
-npm run build:static                    # static site in dist-static/ — replays the recording, no server needed
-npm run preview:static                  # serve dist-static/ at http://localhost:4173
 npx tsx scripts/neuron.ts               # desktop (CPU) neuron: joins the network, does verified jobs
 ```
 
@@ -128,7 +145,7 @@ npx tsx scripts/neuron.ts               # desktop (CPU) neuron: joins the networ
 
 | | |
 |---|---|
-| crawl rate at default pace | ~300 pages/min, 24 agents, ≥2 s between requests to any one host |
+| fetch rate at default pace | ~300 pages/min, 24 agents, ≥2 s between requests to any one host |
 | first 3 minutes | ~3,100 pages kept, ~8M tokens, 80+ hosts, 90% accept rate |
 | SEPIA-0 | 187,104 params · ~48 steps/s on one CPU core · loss 4.56 → 2.3 within minutes |
 | browser neuron | RTX 40-series (Lovelace) benchmarks ~14.6 TFLOPS via WebGPU → HADAL zone; 93/93 jobs server-verified |
@@ -136,10 +153,12 @@ npx tsx scripts/neuron.ts               # desktop (CPU) neuron: joins the networ
 
 ## What is real
 
-Everything on screen is driven by the running system — nothing is a canned animation.
+Every number on screen comes from the running server over WebSocket or REST. When the server is
+unreachable the client shows "—" and "Can't reach the LUSCA server — reconnecting…"; it never
+substitutes recorded or generated data.
 
-- **Crawler** (`server/crawler`): 24 agents on 8 arms (sectors) really fetch the crypto web.
-  `robots.txt` honored, identifies as `LuscaBot`, one request per host, crawl-delay respected,
+- **Data agents** (`server/ingest`): 24 agents on 8 arms (sectors) fetch the crypto web.
+  `robots.txt` honored, identifies as `LuscaBot`, one request per host, per-host delay respected,
   2 MB cap, HTML only. Each agent seeks → fetches → parses → **tastes** (crypto-relevance score
   from a weighted lexicon) → dedupes (64-bit SimHash) → stores (GPT tokenizer count), narrating
   every decision as a trace. Accepted pages are appended to `server/data/dataset.jsonl`.
@@ -150,15 +169,16 @@ Everything on screen is driven by the running system — nothing is a canned ani
   benchmarks it with a tiled WGSL matmul, assigns a depth zone (EPI → HADAL), then runs
   near-duplicate jobs (hashed word vectors) over the corpus on your GPU. The coordinator re-computes random
   rows of every job on CPU; pass → INK. Results flag real duplicates in the dataset.
-- **Replay**: if no server is reachable, the client replays a recorded real session
-  (`public/replay/session.json`); with no recording either, a clearly-labelled `SIM` feed runs.
+- **Payouts** (`server/payouts`, `server/auth`): every payout period the server splits the payout
+  pool by period INK among verified wallets and sends SOL from the treasury wallet. Wallets verify
+  by signing one plain-text message (no transaction). Current rules: `GET /api/payouts`.
 
 ## Map
 
 ```
 shared/        wire protocol, sectors (8 arms), vectorizer — used by server + client
-server/        index.ts (HTTP + WS), crawler/, trainer/, neurons/
-scripts/       record.ts (replay capture), neuron.ts (desktop neuron)
+server/        index.ts (HTTP + WS), ingest/ (data agents), trainer/, neurons/, payouts/, auth/
+scripts/       neuron.ts (desktop neuron)
 src/
   components/creature/   the WebGL octopus (three.js, point-cloud body, live filaments)
   components/obs/        observatory panels: roster, inspector, pipeline, tape
@@ -171,13 +191,65 @@ DESIGN.md      the design system
 
 ## Notes
 
-- Testnet. INK are points for verified work — not a token, not a security, not a promise of money.
-- Wallet connect (Phantom) only reads your address to attribute INK. LUSCA never asks for a
-  signature or a transaction. The server accepts only a Solana (base58) or EVM (`0x` + 40 hex)
-  address; anything else counts as no wallet.
+- INK is points for verified GPU work. Each payout period, the payout pool is split by INK and
+  paid in SOL to verified wallets. No amount is guaranteed; when payouts are off (`LUSCA_PAYOUTS=off`, the default) the UI
+  shows "Payouts not started — the payout pool has not been funded yet."
+- Wallet verification (Phantom) is one signed plain-text message: no transaction, no cost. It is
+  only needed to receive SOL. LUSCA never asks for transactions, private keys or seed phrases.
 - Public payloads (leaderboard, neuron list) carry salted hashes, never raw device ids or IPs.
   Every INK credit is appended to `<LUSCA_DATA>/issuance.log` (hashed ids), the start of an audit trail.
-- `/privacy` and `/terms` are testnet drafts, not legal advice.
+- `/privacy` and `/terms` are plain-language documents; payout parameter changes are announced on
+  the Rewards page (`/earn`) before they apply.
+
+## Payouts
+
+`server/payouts` closes a payout period every `LUSCA_PAYOUT_EVERY_H` hours (default 12, at 00:00 and
+12:00 UTC) and pays SOL from the treasury wallet to verified wallets, split by the INK each wallet
+earned in that period. `GET /api/payouts` returns the rules in force, the treasury balance, the
+current period and the history; `GET /api/payouts/wallet/:address` returns one wallet's INK and
+payouts; the WebSocket pushes `{ t: 'payout', overview }` on every change.
+
+- **Pool:** `min(LUSCA_PAYOUT_MAX_SOL, LUSCA_PAYOUT_SHARE × (balance − LUSCA_PAYOUT_RESERVE_SOL − est. fees))`.
+- **Split:** by period INK among verified wallets. A wallet receives at most
+  `LUSCA_PAYOUT_MAX_WALLET_SOL` per period; INK above the cap carries over. Amounts under
+  `LUSCA_PAYOUT_MIN_SOL` carry over.
+- **Funding:** the owner's token creator fees are routed to the treasury wallet. No amount is
+  guaranteed. When payouts are off (the default) the UI shows "Payouts not started — the payout pool
+  has not been funded yet."; when they are live and the treasury holds nothing above the reserve, it
+  says so and the period pool is 0 SOL.
+- **Verification:** a wallet signs one plain-text message (`GET /api/auth/nonce` →
+  `POST /api/auth/verify`), which returns a 30-day token. The browser and the desktop neuron send it
+  as `auth` in `neuron.register`; only INK earned under a valid token is credited to the wallet.
+  Desktop: `--auth <token>` reuses a token from the Node page (preferred), or
+  `npx tsx scripts/neuron.ts --keypair <file>` signs locally with a dedicated payout-only keypair
+  (`solana-keygen new -o lusca-payout.json`), never a wallet that holds funds.
+- **Safety:** each period plan and every signed transaction are written to `<LUSCA_DATA>` before
+  broadcast, so a restart re-checks signatures and never pays a row twice.
+
+**Modes**
+
+| `LUSCA_PAYOUTS` | behaviour |
+|---|---|
+| `off` (default) | no periods close; the treasury balance is still shown when an address is set |
+| `dryrun` | periods close and the plan is published ("planned — no transfer"); nothing is signed or sent. Note: period INK resets at each dryrun close, as in `live` |
+| `live` | needs `LUSCA_TREASURY_SECRET`; transfers are sent and linked on Solscan |
+
+**Treasury key:** set `LUSCA_TREASURY_SECRET` only as a Render secret env var (`sync: false` in
+`render.yaml`; enter it in the dashboard). Never commit it or paste it into logs. Keep only working
+funds in that wallet.
+
+**Devnet rehearsal** (throwaway keys only):
+
+```bash
+solana-keygen new --no-bip39-passphrase -o /tmp/treasury.json   # throwaway treasury
+solana airdrop 2 $(solana-keygen pubkey /tmp/treasury.json) -u devnet
+LUSCA_PAYOUTS=live LUSCA_SOLANA_RPC=https://api.devnet.solana.com \
+LUSCA_TREASURY_SECRET="$(cat /tmp/treasury.json)" LUSCA_PAYOUT_EVERY_H=0.05 \
+LUSCA_DATA=/tmp/lusca-devnet PORT=8805 npm start
+npx tsx scripts/neuron.ts --server http://localhost:8805 --keypair /tmp/worker.json
+```
+
+`npx tsx server/payouts/_devnet.ts [dataDir]` runs the same rehearsal against the engine alone.
 
 ## Deploy (Render)
 
@@ -206,7 +278,7 @@ Environment for the deployed service (everything else keeps the defaults above):
 | `LUSCA_TRUST_PROXY` | `1` | Render's edge is one proxy hop; per-IP limits see the real client |
 | `LUSCA_DATA` | `/var/data/lusca` | on the persistent disk |
 | `LUSCA_REQUIRE_DISK` | `1` | refuse to boot if the disk is not mounted |
-| `LUSCA_AGENTS` | `24` | crawler agents |
+| `LUSCA_AGENTS` | `24` | data agents |
 | `LUSCA_CORPUS_CHARS` | `24000000` | SEPIA's in-memory corpus cap |
 | `LUSCA_MEMORY_PAGES` | `20000` | pages kept in memory for search and GPU jobs |
 | `LUSCA_TRAIN_DUTY` | `0.6` | share of one core the trainer may use |
@@ -215,6 +287,12 @@ Environment for the deployed service (everything else keeps the defaults above):
 | `LUSCA_DATASET_KEEP` | `3` | keep the 3 newest archives so the disk never fills |
 | `LUSCA_ISSUE_MB_PER_SEC` | `1` | GPU job egress cap (bandwidth is billed per GB) |
 | `LUSCA_BOT_CONTACT` | set in the dashboard | takedown contact; Render asks for it when the Blueprint is created |
+| `LUSCA_PUBLIC_HOST` | `lusca.onrender.com` | host named in the wallet sign-in message |
+| `LUSCA_AUTH_SECRET` | secret, set in the dashboard | wallet session-token key (unset = generated on the disk) |
+| `LUSCA_PAYOUTS` | `off` | switch to `dryrun`, then `live`, once the treasury is funded |
+| `LUSCA_SOLANA_RPC` | `https://api.mainnet-beta.solana.com` | use a dedicated RPC provider for `live` |
+| `LUSCA_PAYOUT_*` | defaults (12 h, 0.5, 0.05, 5, 1, 0.001) | payout rules, see [Payouts](#payouts) |
+| `LUSCA_TREASURY_SECRET` | secret, set in the dashboard | treasury key; required for `live` |
 
 After the first deploy:
 
@@ -223,7 +301,7 @@ After the first deploy:
    `[proxy]` warning says so), set `LUSCA_TRUST_PROXY=2`. Leave `LUSCA_TRUSTED_PROXIES` unset
    unless the peer is outside the private ranges (another warning says so).
 2. Set `LUSCA_BOT_CONTACT` if it is empty, then check `GET /api/bot`: the same contact appears
-   in the crawler's user-agent and on `/privacy` and `/terms`.
+   in LuscaBot's user-agent and on `/privacy` and `/terms`.
 3. Watch `/api/health` (`status`, `degraded[]`) from an external uptime monitor, and turn on a
    Render bandwidth / billing alert.
 4. Rotate any Render API key that was shared while setting this up.
@@ -244,7 +322,7 @@ site owners to keep LuscaBot off their pages go to the operator contact configur
 and `/privacy`, `/terms` and `GET /api/bot` show it too.
 
 Site owners can opt out without asking: LuscaBot obeys `robots.txt` groups for `LuscaBot` and `*`,
-the groups of the AI-training crawlers it lists (GPTBot, CCBot, Google-Extended, ClaudeBot,
+the groups of the AI-training bots it lists (GPTBot, CCBot, Google-Extended, ClaudeBot,
 anthropic-ai, Applebot-Extended, meta-externalagent, Bytespider, PerplexityBot, cohere-ai,
 Amazonbot), and `Content-Signal: ai-train=no` in `robots.txt` or a response header.
 

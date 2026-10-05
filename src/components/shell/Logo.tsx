@@ -3,7 +3,7 @@ import { bus } from '@/lib/bus'
 
 /**
  * LUSCA mark: a mantle dome with a visor slit over eight bars. The bars are the
- * arms — when `live`, each one twitches with its sector's crawl activity.
+ * arms — when `live`, each one twitches with its sector's ingest activity.
  */
 export function Logo({ size = 24, live = false, color = 'currentColor' }: { size?: number; live?: boolean; color?: string }) {
   const bars = useRef<(SVGRectElement | null)[]>([])

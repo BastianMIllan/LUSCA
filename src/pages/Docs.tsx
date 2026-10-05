@@ -19,6 +19,7 @@ import { Protocol } from '@/components/docs/content/Protocol'
 import { Economics } from '@/components/docs/content/Economics'
 import { Faq } from '@/components/docs/content/Faq'
 import { useSampled } from '@/lib/hooks'
+import { CONN_TEXT } from '@/lib/store'
 import { fmtCompact, fmtInt } from '@/lib/format'
 import './docs.css'
 
@@ -82,11 +83,10 @@ function afterEffects(fn: () => void): () => void {
 
 function ConnBadge() {
   const conn = useSampled((s) => s.conn, 1000)
-  const label = conn === 'live' ? 'live server' : conn === 'replay' ? 'replay · recorded crawl' : conn === 'connecting' ? 'linking' : 'sim · synthetic'
   return (
     <span className="dconn">
-      <span className={`led ${conn === 'live' ? 'on pulse' : conn === 'replay' ? 'white pulse' : ''}`} />
-      {label}
+      <span className={`led ${conn === 'live' ? 'on pulse' : ''}`} />
+      {CONN_TEXT[conn]}
     </span>
   )
 }
@@ -94,11 +94,13 @@ function ConnBadge() {
 function Hero() {
   const stats = useSampled((s) => s.stats, 1000)
   const model = useSampled((s) => s.model, 1000)
+  const live = useSampled((s) => s.conn, 1000) === 'live'
+  const v = (s: string) => (live ? s : '—')
   return (
     <header className="docs-hero">
       <div className="dhero-top">
         <Kicker n="06" name="Docs" />
-        <span className="dhero-rev mono">rev 2026-10-04 · testnet · season 0</span>
+        <span className="dhero-rev mono">rev 2026-10-05</span>
       </div>
       <h1 className="display dhero-h">The manual</h1>
       <p className="dhero-p">How LUSCA works, end to end — with the exact thresholds and formulas quoted from the code.</p>
@@ -120,7 +122,7 @@ function Hero() {
             <Link to="/node" className="dnew-c dnew-hot">
               <span className="dnew-n num">2</span>
               <span className="dnew-name">Start earning</span>
-              <span className="dnew-d">Plug your GPU in from a browser tab. No install, no account.</span>
+              <span className="dnew-d">Plug your GPU in from a browser tab. No install, no account, no wallet needed to earn INK.</span>
               <span className="dnew-go mono">open →</span>
             </Link>
           </li>
@@ -128,7 +130,7 @@ function Hero() {
             <Link to="/earn" className="dnew-c">
               <span className="dnew-n num">3</span>
               <span className="dnew-name">Rewards</span>
-              <span className="dnew-d">How INK is earned, where the money comes from, what you could make.</span>
+              <span className="dnew-d">How INK is earned, the payout rules, the treasury and payout history.</span>
               <span className="dnew-go mono">open →</span>
             </Link>
           </li>
@@ -137,22 +139,22 @@ function Hero() {
       <div className="dhero-tele mono">
         <ConnBadge />
         <span>
-          pages <b>{fmtInt(stats.pages)}</b>
+          pages <b>{v(fmtInt(stats.pages))}</b>
         </span>
         <span>
-          tokens <b>{fmtCompact(stats.tokens)}</b>
+          tokens <b>{v(fmtCompact(stats.tokens))}</b>
         </span>
         <span>
-          hosts <b>{fmtInt(stats.domains)}</b>
+          hosts <b>{v(fmtInt(stats.domains))}</b>
         </span>
         <span>
-          agents <b>{stats.agentsTotal ? `${stats.agentsActive}/${stats.agentsTotal}` : '—'}</b>
+          agents <b>{live && stats.agentsTotal ? `${stats.agentsActive}/${stats.agentsTotal}` : '—'}</b>
         </span>
         <span>
-          neurons <b>{fmtInt(stats.neurons)}</b>
+          neurons <b>{v(fmtInt(stats.neurons))}</b>
         </span>
         <span>
-          sepia step <b>{model.step ? fmtInt(model.step) : '—'}</b>
+          sepia step <b>{live && model.step ? fmtInt(model.step) : '—'}</b>
         </span>
       </div>
       <nav className="dtoc-grid" aria-label="Contents">
@@ -426,7 +428,7 @@ export default function Docs() {
         <div className="ds-head">
           <span className="label">lusca / docs</span>
           <span className="ds-title">The manual</span>
-          <span className="ds-sub mono">12 sections · testnet</span>
+          <span className="ds-sub mono">12 sections</span>
         </div>
         <nav className="ds-nav">
           <ol className="dn-list" ref={listRef}>

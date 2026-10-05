@@ -14,14 +14,14 @@ function uaText(s: string | undefined): string {
 }
 
 /**
- * "LuscaBot/0.1 (+<url>; <contact or 'research crawler'>; respects robots.txt)".
+ * "LuscaBot/0.1 (+<url>; <contact or 'data agent'>; respects robots.txt)".
  * A url that is not http(s) falls back to DEFAULT_BOT_URL.
  */
 export function buildUserAgent(botUrl?: string, contact?: string): string {
   let url = uaText(botUrl)
   if (!/^https?:\/\/\S+$/i.test(url)) url = DEFAULT_BOT_URL
   const c = uaText(contact).slice(0, 120)
-  return `LuscaBot/0.1 (+${url}; ${c || 'research crawler'}; respects robots.txt)`
+  return `LuscaBot/0.1 (+${url}; ${c || 'data agent'}; respects robots.txt)`
 }
 
 /**

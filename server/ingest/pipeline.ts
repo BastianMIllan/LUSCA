@@ -143,7 +143,7 @@ export interface CrawlerExtraOptions {
   datasetKeep?: number
 }
 
-export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): CrawlerApi {
+export function createIngest(opts: CrawlerOptions & CrawlerExtraOptions): CrawlerApi {
   const genesisCount = clamp(Math.floor(Number(opts.agents) || 24), 1, MAX_AGENTS)
   const pace = Number.isFinite(opts.pace) && opts.pace >= 0 ? opts.pace : 1
   const dataDir = opts.dataDir
@@ -164,7 +164,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
   // Hosts that answered a page with "Content-Signal: ai-train=no" → until (ms epoch).
   // Only used to stop queueing more of their URLs; every page is still judged on its own.
   const headerOptOut = new Map<string, number>()
-  // Totals of pages in rotated-out dataset archives (persisted in crawler-state.json).
+  // Totals of pages in rotated-out dataset archives (persisted in ingest-state.json).
   let archived: ArchivedTotals = emptyArchived(SECTORS.length)
   const maxMB = opts.datasetMaxMB === undefined ? 2048 : Number(opts.datasetMaxMB)
   const writer = new DatasetWriter(dataDir, {
@@ -539,7 +539,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     const hs = hosts.peek(next.host)
     let why = 'politeness interval'
     if (hs && hs.blockedUntil > now) why = `backoff: ${hs.blockReason ?? 'paused'}`
-    else if (hs && hs.crawlDelayMs > 2000) why = 'crawl-delay'
+    else if (hs && hs.crawlDelayMs > 2000) why = 'robots.txt host delay'
     return { ...none, waitMs, waitReason: `host cooling ${fmtSec(waitMs)} (${why}) · next ${next.host}`, waitHost: next.host }
   }
 
@@ -559,7 +559,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       return { ok: false, reason: `robots.txt unavailable (${r.reason}) — host paused 10 min` }
     }
     hosts.setCrawlDelay(host, r.crawlDelayMs)
-    const cd = r.crawlDelayMs > 0 ? ` · crawl-delay ${fmtSec(r.crawlDelayMs)}` : ''
+    const cd = r.crawlDelayMs > 0 ? ` · host delay ${fmtSec(r.crawlDelayMs)}` : ''
     const cs = r.contentSignal ? ` · content-signal ${truncate(r.contentSignal, 60)}` : ''
     tr(rt, 'fetch', `robots.txt ${r.status} for ${host} · ${r.allowAll ? 'allow all' : 'rules loaded'}${cd}${cs} · ${r.ms} ms`, {
       host,
@@ -605,7 +605,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
       if (wait <= 0) return { kind: 'ok' }
       if (wait > MAX_INLINE_WAIT_MS) return { kind: 'defer' }
       setState(rt, 'sleep')
-      const why = hosts.get(host).crawlDelayMs > 2000 ? 'crawl-delay' : 'politeness interval'
+      const why = hosts.get(host).crawlDelayMs > 2000 ? 'robots.txt host delay' : 'politeness interval'
       tr(rt, 'sleep', `host cooling ${fmtSec(wait)} (${why} · ${host})`, { host, ms: wait })
       await sleep(wait, stopCtl.signal)
       if (!running) return { kind: 'stop' }
@@ -633,7 +633,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
     /** Hand the current URL back to the frontier (long Crawl-delay); release() charges the host's nextAt. */
     const defer = (url: string, key: string, host: string, hops: number): FetchOutcome => {
       frontier.push({ ...e, url, key, host, sector: urlSector(host, normalizeUrl(url)?.path ?? '/', e.sector), hops }, true)
-      return { kind: 'skip', reason: `crawl-delay ${fmtSec(hosts.intervalMs(host))} on ${host} · requeued` }
+      return { kind: 'skip', reason: `host delay ${fmtSec(hosts.intervalMs(host))} on ${host} · requeued` }
     }
 
     try {
@@ -682,7 +682,7 @@ export function createCrawler(opts: CrawlerOptions & CrawlerExtraOptions): Crawl
           redirects++
           if (hopsBefore + redirects > MAX_REDIRECTS) return { kind: 'error', reason: `too many redirects (> ${MAX_REDIRECTS})`, url, host }
           const n = normalizeUrl(res.location)
-          if (!n) return { kind: 'reject', reason: `redirect to non-crawlable url`, url, host, data: { status: res.status } }
+          if (!n) return { kind: 'reject', reason: `redirect to non-fetchable url`, url, host, data: { status: res.status } }
           const skip = skipReason(n)
           if (skip) return { kind: 'reject', reason: `redirect to ${skip} (${shortUrl(n.fetchUrl, 48)})`, url, host }
           // An unknown host is admitted exactly like a discovered link — checked before

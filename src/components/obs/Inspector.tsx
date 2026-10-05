@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom'
 import type { AgentState } from '@shared/protocol'
 import { SECTORS } from '@shared/sectors'
-import { useNow, useSampled } from '@/lib/hooks'
+import { useConn, useNow, useSampled } from '@/lib/hooks'
+import { CONN_TEXT } from '@/lib/store'
 import { fmtAgo, fmtClock, fmtInt, pathOf, shortUrl } from '@/lib/format'
 import { Highlight, Meter, StatePill } from './parts'
 
@@ -22,12 +23,17 @@ export function Inspector({ agentId, follow, onRelease }: { agentId: number | nu
   const traces = useSampled((s) => (agentId === null ? [] : s.agentTraces[agentId] ?? []), 150)
   const page = useSampled((s) => (agentId === null ? null : s.pages.find((p) => p.agentId === agentId) ?? null), 250)
   const disc = useSampled((s) => (agentId === null ? null : s.discovers.find((d) => d.agentId === agentId) ?? null), 250)
+  const conn = useConn(400)
 
   if (!agent) {
     return (
       <div className="insp insp-empty">
-        <div className="label">no agent selected</div>
-        <p className="dim">Click any glowing sucker on the creature, or a row in the arm roster, to read that agent's mind.</p>
+        <div className="label">{conn === 'live' ? 'no agent selected' : 'no data'}</div>
+        <p className="dim">
+          {conn === 'live'
+            ? 'Click any glowing agent on the creature, or a row in the arm roster, to see its decisions.'
+            : CONN_TEXT[conn]}
+        </p>
       </div>
     )
   }
@@ -35,8 +41,8 @@ export function Inspector({ agentId, follow, onRelease }: { agentId: number | nu
   const step = ORDER[agent.state] ?? -1
   const failed = agent.state === 'reject' || agent.state === 'error'
   const sec = SECTORS[agent.sector]
-  const accept = agent.pages + agent.rejected > 0 ? agent.pages / (agent.pages + agent.rejected) : 0
-  const score = agent.lastScore ?? page?.score ?? 0
+  const accept = agent.pages + agent.rejected > 0 ? agent.pages / (agent.pages + agent.rejected) : null
+  const score = agent.lastScore ?? page?.score ?? null
 
   return (
     <div className="insp">
@@ -91,9 +97,9 @@ export function Inspector({ agentId, follow, onRelease }: { agentId: number | nu
           <span className="label">accept ≥ 0.35</span>
         </div>
         <div className="taste">
-          <div className={`taste-v num ${score >= 0.35 ? 'hot' : 'dim'}`}>{score.toFixed(2)}</div>
+          <div className={`taste-v num ${score !== null && score >= 0.35 ? 'hot' : 'dim'}`}>{score === null ? '—' : score.toFixed(2)}</div>
           <div className="taste-m">
-            <Meter value={score} threshold={0.35} segments={36} />
+            <Meter value={score ?? 0} threshold={0.35} segments={36} />
             <div className="taste-terms">
               {(page?.terms ?? []).slice(0, 6).map((t, i) => (
                 <span key={`${i}-${t}`} className="tag">
@@ -109,7 +115,7 @@ export function Inspector({ agentId, follow, onRelease }: { agentId: number | nu
       {page && (
         <div className="insp-block">
           <div className="insp-bh">
-            <span className="label">last page swallowed · {fmtAgo(page.ts, now)} ago</span>
+            <span className="label">last page kept · {fmtAgo(page.ts, now)} ago</span>
             <span className="label num">
               +{fmtInt(page.tokens)} tok
             </span>
@@ -180,7 +186,7 @@ export function Inspector({ agentId, follow, onRelease }: { agentId: number | nu
         </div>
         <div>
           <div className="label">accept</div>
-          <div className="num">{(accept * 100).toFixed(0)}%</div>
+          <div className="num">{accept === null ? '—' : `${(accept * 100).toFixed(0)}%`}</div>
         </div>
       </div>
     </div>

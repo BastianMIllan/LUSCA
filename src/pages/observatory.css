@@ -894,3 +894,11 @@
   color: var(--fg-1);
   max-width: 560px;
 }
+
+.obs-title .conn-note {
+  align-self: flex-start;
+  white-space: normal;
+  color: var(--fg-1);
+  letter-spacing: 0.02em;
+  font-size: var(--t-xs);
+}

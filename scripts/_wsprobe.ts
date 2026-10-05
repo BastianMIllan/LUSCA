@@ -4,7 +4,7 @@
 //
 // 1. connects to /ws and validates the hello greeting,
 // 2. watches the live stream for --watch seconds and counts message types,
-// 3. registers as a fake neuron, requests a job, solves it with the CPU
+// 3. registers as a test neuron, requests a job, solves it with the CPU
 //    reference (bestMatchesCPU) and expects an `ink` event with verified=true,
 // 4. requests a second job, returns a deliberately corrupted answer and
 //    expects verified=false,

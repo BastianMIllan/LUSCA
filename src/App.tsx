@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, HashRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { Shell } from '@/components/shell/Shell'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 
@@ -17,19 +17,16 @@ const Terms = lazy(() => import('@/pages/Terms'))
 function Loading() {
   return (
     <div style={{ height: 'calc(100dvh - var(--bar-h) - var(--status-h))', display: 'grid', placeItems: 'center' }}>
-      <span className="label caret">surfacing</span>
+      <span className="label caret">loading</span>
     </div>
   )
 }
-
-// Static builds (VITE_STATIC=1) use hash routing so deep links work on any static host.
-const Router = import.meta.env.VITE_STATIC === '1' ? HashRouter : BrowserRouter
 
 // Two error boundaries: this outer one catches a crash in the shell itself (full-screen
 // panel); the one inside Shell wraps each page and keeps the top and status bars alive.
 export default function App() {
   return (
-    <Router>
+    <BrowserRouter>
       <ErrorBoundary variant="full">
         <Routes>
           <Route element={<Shell />}>
@@ -48,6 +45,6 @@ export default function App() {
           </Route>
         </Routes>
       </ErrorBoundary>
-    </Router>
+    </BrowserRouter>
   )
 }

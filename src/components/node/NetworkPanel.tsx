@@ -1,14 +1,14 @@
 import type { NeuronInfo } from '@shared/protocol'
 import { useNeuron } from '@/lib/gpu'
 import { useNow, useSampled } from '@/lib/hooks'
-import { fmtAgo, fmtGflops, fmtInt } from '@/lib/format'
+import { DASH, fmtAgo, fmtGflops, fmtInt } from '@/lib/format'
 import { shortAddr } from '@/lib/wallet'
 import { SecHead } from './Stage'
+import { UNREACHABLE_TEXT, serverState } from './flow'
 import { fmtG, fmtInk, shortId } from './util'
 
 interface Row extends NeuronInfo {
   you: boolean
-  localOnly: boolean
 }
 
 export function NetworkPanel() {
@@ -17,38 +17,12 @@ export function NetworkPanel() {
   const inkEvents = useSampled((s) => s.ink.slice(0, 40), 500)
   const stats = useSampled((s) => s.stats, 800)
   const me = useNeuron((s) => s.neuronId)
-  const myJobs = useNeuron((s) => s.jobs)
-  const myVerified = useNeuron((s) => s.verified)
-  const myFailed = useNeuron((s) => s.failed)
-  const myInk = useNeuron((s) => s.ink)
-  const myZone = useNeuron((s) => s.zone)
-  const myBench = useNeuron((s) => s.bench)
-  const myDetect = useNeuron((s) => s.detect)
-  const myBackend = useNeuron((s) => s.backend)
-  const myWallet = useNeuron((s) => s.wallet)
-  const myHistory = useNeuron((s) => s.history)
   const now = useNow(1000)
-  const live = conn === 'live'
+  const srv = serverState(conn)
+  const live = srv === 'live'
 
-  const rows: Row[] = neurons.map((n) => ({ ...n, you: n.id === me, localOnly: false }))
-  // Without a coordinator, this tab's own (self-verified) neuron is the only one we can vouch for.
-  if (!rows.some((r) => r.you) && myJobs > 0 && myZone && myBench) {
-    rows.push({
-      id: 'local',
-      label: myBackend === 'cpu' || !myDetect?.supported ? (myDetect?.cpu.label ?? 'CPU') : (myDetect?.label ?? 'GPU'),
-      zone: myZone,
-      gflops: myBench.gflops,
-      jobs: myJobs,
-      verified: myVerified,
-      failed: myFailed,
-      ink: myInk,
-      wallet: myWallet,
-      connectedAt: now,
-      kind: 'browser',
-      you: true,
-      localOnly: !live,
-    })
-  }
+  // Only the server's list: without it there is nothing on this board to vouch for.
+  const rows: Row[] = live ? neurons.map((n) => ({ ...n, you: n.id === me })) : []
   rows.sort((a, b) => b.ink - a.ink || b.gflops - a.gflops)
 
   const labelOf = (id: string) => {
@@ -56,21 +30,10 @@ export function NetworkPanel() {
     return n ? n.label : `gpu ${shortId(id)}`
   }
 
-  // Feed: server INK events when live; this tab's self-verified jobs otherwise.
+  // Feed: the server's INK events (verified or rejected jobs), newest first.
   const feed = live
-    ? inkEvents.map((e) => ({ key: `${e.jobId}`, ts: e.ts, who: e.neuronId === me ? 'you' : labelOf(e.neuronId), ink: e.ink, ok: e.verified, reason: e.reason, local: false }))
-    : myHistory
-        .slice(-40)
-        .reverse()
-        .map((h) => ({
-          key: h.id,
-          ts: h.ts,
-          who: 'you',
-          ink: h.ink,
-          ok: h.verified,
-          reason: h.local ? `self-check ${h.verified ? 'passed' : 'failed'} · ${fmtG(h.gflopsEff)} eff. GFLOPS` : 'waiting for the server',
-          local: h.local,
-        }))
+    ? inkEvents.map((e) => ({ key: `${e.jobId}`, ts: e.ts, who: e.neuronId === me ? 'you' : labelOf(e.neuronId), ink: e.ink, ok: e.verified, reason: e.reason }))
+    : []
 
   return (
     <section id="network" className="nd-sec" aria-labelledby="net-h">
@@ -94,9 +57,8 @@ export function NetworkPanel() {
         </div>
       </div>
       {!live && (
-        <p className="nd-note mono net-note" role="note">
-          the LUSCA server is offline ({conn === 'replay' ? 'replay mode' : conn === 'offline' ? 'demo feed' : 'connecting'}). the leaderboard needs the
-          live server, so only your own GPU is shown, marked local.
+        <p className="nd-note mono net-note" role="status">
+          {srv === 'connecting' ? 'connecting to the LUSCA server… the leaderboard and the job feed come from it.' : `${UNREACHABLE_TEXT} the leaderboard and the job feed come from the server.`}
         </p>
       )}
       <div className="nd-grid net-grid">
@@ -132,7 +94,7 @@ export function NetworkPanel() {
                 {rows.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="lb-empty">
-                      {live ? 'no GPUs connected yet. press start earning to be the first.' : 'press start earning to put your GPU on the board.'}
+                      {live ? 'no GPUs connected yet. press start earning to be the first.' : DASH}
                     </td>
                   </tr>
                 ) : (
@@ -142,10 +104,9 @@ export function NetworkPanel() {
                       <td className="lb-n">
                         <span className="lb-label">{r.label}</span>
                         <span className="lb-meta mono">
-                          {r.you && <span className="tag hot">{r.localOnly ? 'you · local' : 'you'}</span>}
+                          {r.you && <span className="tag hot">you</span>}
                           <span className="tag">{r.kind}</span>
-                          {r.wallet ? shortAddr(r.wallet) : 'device'}
-                          {!r.localOnly && <> · {fmtAgo(r.connectedAt, now)}</>}
+                          {r.wallet ? shortAddr(r.wallet) : 'device'} · {fmtAgo(r.connectedAt, now)}
                         </span>
                       </td>
                       <td className="lb-z mono">{r.zone}</td>
@@ -162,9 +123,7 @@ export function NetworkPanel() {
                 {rows.length > 0 && rows.length < 6 && (
                   <tr className="lb-fill">
                     <td colSpan={7}>
-                      {live
-                        ? `${rows.length} gpu${rows.length === 1 ? '' : 's'} online · the board fills as more join`
-                        : 'other GPUs appear here when the server is live'}
+                      {`${rows.length} gpu${rows.length === 1 ? '' : 's'} online · the board fills as more join`}
                     </td>
                   </tr>
                 )}
@@ -178,21 +137,18 @@ export function NetworkPanel() {
             <span>
               <span className="hot">B</span>&nbsp;&nbsp;<b>Latest jobs</b>
             </span>
-            <span className="nd-meta">{live ? 'INK paid · newest first' : 'this tab · estimates'}</span>
+            <span className="nd-meta">{live ? 'INK credited · newest first' : DASH}</span>
           </div>
           <ol className="ink-feed mono" aria-label="Latest jobs and the INK they paid">
             {feed.length === 0 ? (
-              <li className="ink-empty dimmer">{live ? 'waiting for the first verified job on the network.' : 'no jobs from this tab yet.'}</li>
+              <li className="ink-empty dimmer">{live ? 'waiting for the first verified job on the network.' : DASH}</li>
             ) : (
               feed.map((e) => (
                 <li key={e.key} className={`ink-row ${e.ok ? '' : 'ink-bad'}`}>
                   <span className="ink-t">{fmtAgo(e.ts, now)}</span>
                   <span className="ink-who">{e.who}</span>
-                  <span className={`ink-v num ${e.ok ? (e.local ? '' : 'hot') : ''}`}>{e.ok ? `+${fmtInk(e.ink)}` : '✕ 0'}</span>
-                  <span className="ink-r">
-                    {e.local ? 'est. · ' : ''}
-                    {e.reason}
-                  </span>
+                  <span className={`ink-v num ${e.ok ? 'hot' : ''}`}>{e.ok ? `+${fmtInk(e.ink)}` : '✕ 0'}</span>
+                  <span className="ink-r">{e.reason}</span>
                 </li>
               ))
             )}

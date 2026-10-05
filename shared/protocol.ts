@@ -1,6 +1,8 @@
-// LUSCA wire protocol — the single contract between server (crawler, trainer,
-// neuron coordinator) and client (observatory, node, model pages).
+// LUSCA wire protocol — the single contract between server (ingestion agents, trainer,
+// neuron coordinator, payouts) and client (observatory, node, model pages).
 // Transport: one WebSocket at /ws carrying JSON messages, plus a few REST routes.
+
+import type { PayoutsOverview } from './payouts.ts'
 
 /** Lifecycle of one agent ("sucker") as it works a page. */
 export type AgentState =
@@ -182,7 +184,8 @@ export interface InkEvent {
 
 export interface Hello {
   t: 'hello';
-  mode: 'live' | 'replay';
+  /** Always 'live': every number comes from the running server. */
+  mode: 'live';
   serverTime: number;
   agents: AgentInfo[];
   stats: Stats;
@@ -210,11 +213,16 @@ export type ServerMsg =
   | { t: 'neurons'; neurons: NeuronInfo[] }
   | { t: 'job'; job: SimJob }                       // sent only to the neuron it is assigned to
   | { t: 'ink'; event: InkEvent }                   // broadcast
-  | { t: 'neuron.ok'; neuron: NeuronInfo }          // reply to register
+  // reply to register; `auth`: 'verified' = INK goes to neuron.wallet, 'invalid' = the token was
+  // rejected (expired / tampered) and INK stays on the device account, 'none' = no token sent
+  | { t: 'neuron.ok'; neuron: NeuronInfo; auth?: 'verified' | 'invalid' | 'none' }
+  | { t: 'payout'; overview: PayoutsOverview }      // broadcast when a payout period closes or a payout tx confirms
   | { t: 'error'; msg: string };
 
 export type ClientMsg =
-  | { t: 'neuron.register'; label: string; zone: Zone; gflops: number; kind: 'browser' | 'desktop'; wallet: string | null; adapter: Record<string, string> }
+  // `auth`: session token from POST /api/auth/verify. Only a valid token links INK to a wallet
+  // (NeuronInfo.wallet); a bare `wallet` field is ignored for payouts.
+  | { t: 'neuron.register'; label: string; zone: Zone; gflops: number; kind: 'browser' | 'desktop'; wallet: string | null; adapter: Record<string, string>; auth?: string | null }
   | { t: 'job.request' }
   | { t: 'job.result'; result: SimResult }
   | { t: 'neuron.leave' }

@@ -1,17 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ZONES } from '@shared/protocol'
+import type { PayoutCluster } from '@shared/payouts'
 import { useNeuron } from '@/lib/gpu'
-import { useSampled, useTween } from '@/lib/hooks'
+import { useNow, useSampled } from '@/lib/hooks'
+import { fmtSol, refreshWalletPayouts, solscanAccount, solscanTx, usePayouts, useWalletPayouts } from '@/lib/payouts'
 import { shortAddr, useWallet } from '@/lib/wallet'
-import { fmtInt } from '@/lib/format'
-import { PHASE_TEXT, STEP_NAMES, startEarning, usePhase } from './flow'
+import { DASH, fmtDur, fmtInt } from '@/lib/format'
+import { PHASE_TEXT, STEP_NAMES, UNREACHABLE_TEXT, serverState, startEarning, usePhase } from './flow'
 import type { Phase } from './flow'
 import { deviceName, fmtG, fmtInk, scrollToId } from './util'
 
 function ledClass(phase: Phase): string {
   if (phase === 'earning' || phase === 'starting') return 'led on pulse'
-  if (phase === 'paused') return 'led white pulse'
+  if (phase === 'paused' || phase === 'waiting') return 'led white pulse'
   if (phase === 'stopped') return 'led white'
   return 'led'
 }
@@ -19,6 +21,7 @@ function ledClass(phase: Phase): string {
 /** The one primary action. Start earning → Starting… → Earning · pause → Paused · resume. */
 export function StartButton({ className = '' }: { className?: string }) {
   const { phase, step } = usePhase()
+  const live = useSampled((s) => s.conn === 'live', 300)
   const { pause, resume } = useNeuron.getState()
   const cls = `btn lg nd-go ${className}`
   if (phase === 'earning') {
@@ -44,6 +47,15 @@ export function StartButton({ className = '' }: { className?: string }) {
       </button>
     )
   }
+  if (phase === 'waiting' || !live) {
+    // Jobs come from the server and only the server credits INK: nothing to start without it.
+    return (
+      <button type="button" className={`${cls} nd-go-wait`} disabled title={UNREACHABLE_TEXT}>
+        <span className="led white pulse" aria-hidden="true" />
+        waiting for server
+      </button>
+    )
+  }
   return (
     <button type="button" className={`${cls} primary`} onClick={() => void startEarning()}>
       {phase === 'error' ? 'try again' : phase === 'stopped' ? 'start earning again' : 'start earning'} <span aria-hidden="true">→</span>
@@ -63,11 +75,159 @@ function TierBars({ zone }: { zone: string | null }) {
   )
 }
 
+/** "05:12 UTC" for a ms-epoch time. */
+function utcHm(ts: number): string {
+  const d = new Date(ts)
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`
+}
+
+function fmtPct(p: number): string {
+  if (!Number.isFinite(p)) return DASH
+  return `${p < 1 && p > 0 ? p.toFixed(2) : p.toFixed(1)} %`
+}
+
+/** Verify / verified row: who receives SOL for this device's work. */
+function WalletLine({ cluster }: { cluster: PayoutCluster | undefined }) {
+  const w = useWallet()
+  const verified = w.status === 'verified' && w.session ? w.session.wallet : null
+  const busy = w.status === 'verifying' || w.connecting
+  const act = () => void (w.status === 'connected' ? w.verify() : w.connect())
+
+  if (verified) {
+    return (
+      <div className="ep-wallet ep-wallet-ok">
+        <div className="ep-wallet-v">
+          <a className="mono" href={solscanAccount(verified, cluster)} target="_blank" rel="noopener noreferrer" title={verified}>
+            {shortAddr(verified)}
+          </a>
+          <span className="tag hot">Verified</span>
+        </div>
+        <p className="ep-note">SOL payouts for this device’s INK go to this wallet.</p>
+      </div>
+    )
+  }
+  return (
+    <div className="ep-wallet">
+      <button type="button" className="btn primary ep-verify" onClick={act} disabled={busy}>
+        {busy ? 'check your wallet…' : w.status === 'connected' ? `verify ${shortAddr(w.address)} to receive SOL` : 'Verify wallet to receive SOL'}
+      </button>
+      <p className="ep-note">INK is credited to this device. Verify a wallet to receive SOL payouts.</p>
+      <p className="ep-note ep-fine">You sign one plain-text message. It is not a transaction and costs nothing.</p>
+      {w.error && (
+        <p className="ep-err" role="alert">
+          {w.error}
+          {!w.available && (
+            <>
+              {' '}
+              <a href="https://phantom.com/" target="_blank" rel="noopener noreferrer">
+                phantom.com →
+              </a>
+            </>
+          )}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Real payout state from GET /api/payouts and /api/payouts/wallet/:address. "—" when unknown. */
+function PayoutBlock() {
+  const { overview, overviewAt, overviewError } = usePayouts()
+  const session = useWallet((s) => (s.status === 'verified' ? s.session : null))
+  const addr = session?.wallet ?? null
+  const wallet = useWalletPayouts(addr)
+  const conn = useSampled((s) => s.conn, 500)
+  const now = useNow(1000)
+
+  // A failed refresh hides the last values rather than presenting them as current.
+  const ov = overviewError ? null : overview
+  const wp = addr && !wallet.error ? wallet.data : null
+  const on = !!ov && ov.mode !== 'off'
+  const period = on ? ov.period : null
+  // Server clock minus client clock, so the countdown matches the server's period boundary.
+  const skew = ov && overviewAt ? ov.at - overviewAt : 0
+  const left = period ? period.endsAt - (now + skew) : null
+  const cluster = ov?.cluster
+
+  let status: string | null = null
+  if (!ov) status = overviewError ? (serverState(conn) === 'live' ? 'Payout status is unavailable right now.' : UNREACHABLE_TEXT) : 'Loading payout status…'
+  else if (ov.mode === 'off') status = 'Payouts not started — the payout pool has not been funded yet.'
+  else if (ov.mode === 'dryrun') status = 'Payouts not started — periods are planned on the server, no SOL is sent yet.'
+
+  const paidTxs = wp ? wp.history.filter((r) => r.tx && r.status === 'sent').slice(0, 3) : []
+  const share = wp?.period ?? null
+
+  return (
+    <div className="earn-pay" aria-labelledby="ep-h">
+      <div className="ep-head mono">
+        <span id="ep-h">SOL payouts</span>
+        <span className={`ep-mode ${on ? 'ep-mode-on' : ''}`}>{!ov ? DASH : ov.mode === 'off' ? 'not started' : ov.mode === 'dryrun' ? 'dry run' : 'live'}</span>
+      </div>
+      {status && (
+        <p className="ep-status" role="status">
+          {status}
+        </p>
+      )}
+      {(on || wp) && (
+        <dl className="ep-rows">
+          {on && (
+          <>
+          <div className="ep-row">
+            <dt className="label">{ov.mode === 'dryrun' ? 'next period close' : 'next payout'}</dt>
+            <dd className="ep-v num">{left == null ? DASH : left > 0 ? `in ${fmtDur(left / 1000)}` : 'closing now'}</dd>
+            <dd className="ep-sub mono">{period ? `at ${utcHm(period.endsAt)} · every ${ov.rules.everyHours} h` : DASH}</dd>
+          </div>
+          <div className="ep-row">
+            <dt className="label">pool this period</dt>
+            <dd className="ep-v num">{period ? fmtSol(period.estPoolSol) : DASH}</dd>
+            <dd className="ep-sub mono">estimate · if the period closed now</dd>
+          </div>
+          <div className="ep-row">
+            <dt className="label">your ink this period</dt>
+            <dd className="ep-v num">{share ? fmtInk(share.ink) : DASH}</dd>
+            <dd className="ep-sub mono">{addr ? 'verified wallet' : 'verified wallets only'}</dd>
+          </div>
+          <div className="ep-row">
+            <dt className="label">your est. share</dt>
+            <dd className="ep-v num">{share ? `${fmtPct(share.sharePct)} · ${fmtSol(share.estSol)}` : DASH}</dd>
+            <dd className="ep-sub mono">estimate · changes until the period closes</dd>
+          </div>
+          </>
+          )}
+          <div className="ep-row">
+            <dt className="label">sol paid so far</dt>
+            <dd className="ep-v num">{wp ? fmtSol(wp.paidSol) : DASH}</dd>
+            <dd className="ep-sub mono">
+              {paidTxs.length > 0
+                ? paidTxs.map((r, i) => (
+                    <span key={r.tx}>
+                      {i > 0 && ' · '}
+                      <a href={solscanTx(r.tx!, cluster)} target="_blank" rel="noopener noreferrer" title={`${r.periodId} · ${fmtSol(r.sol)}`}>
+                        tx {r.tx!.slice(0, 6)}…
+                      </a>
+                    </span>
+                  ))
+                : wp
+                  ? 'no payouts yet'
+                  : DASH}
+            </dd>
+          </div>
+          <div className="ep-row">
+            <dt className="label">your ink all-time</dt>
+            <dd className="ep-v num">{wp ? fmtInk(wp.totalInk) : DASH}</dd>
+            <dd className="ep-sub mono">{addr ? 'credited to this wallet' : 'verified wallets only'}</dd>
+          </div>
+        </dl>
+      )}
+      <WalletLine cluster={cluster} />
+    </div>
+  )
+}
+
 /** Live "Your earnings" panel: the most important thing on the page once you start. */
 export function EarningsPanel() {
   const { phase, step } = usePhase()
   const ink = useNeuron((s) => s.ink)
-  const inkLocal = useNeuron((s) => s.inkLocal)
   const verified = useNeuron((s) => s.verified)
   const failed = useNeuron((s) => s.failed)
   const zone = useNeuron((s) => s.zone)
@@ -75,30 +235,31 @@ export function EarningsPanel() {
   const det = useNeuron((s) => s.detect)
   const backend = useNeuron((s) => s.backend)
   const lastJob = useNeuron((s) => s.lastJob)
-  const mode = useNeuron((s) => s.mode)
   const error = useNeuron((s) => s.error)
   const prog = useNeuron((s) => s.benchProgress)
   const boundWallet = useNeuron((s) => s.wallet)
-  const wallet = useWallet()
+  const verifiedAddr = useWallet((s) => (s.status === 'verified' ? (s.session?.wallet ?? null) : null))
   const conn = useSampled((s) => s.conn, 500)
   const { pause, resume, stop } = useNeuron.getState()
-  const inkShown = useTween(ink, 0.1)
 
-  const active = phase === 'earning' || phase === 'paused'
+  const srv = serverState(conn)
+  const live = srv === 'live'
+  const active = phase === 'earning' || phase === 'paused' || phase === 'waiting'
   const zinfo = ZONES.find((z) => z.zone === zone)
-  const live = active ? mode === 'live' : conn === 'live'
-  const verifiedInk = Math.max(0, ink - inkLocal)
   const cpu = backend === 'cpu' || bench?.backend === 'cpu'
   const gpu = det || bench ? deviceName(det, cpu) : null
-  const payTo = active ? (boundWallet ? shortAddr(boundWallet) : 'this device') : wallet.address ? shortAddr(wallet.address) : 'this device'
   const benchPct = phase === 'starting' && step === 2 && prog ? Math.max(0, Math.min(100, prog.pct)) : 0
+  const creditedTo = active && boundWallet ? `wallet ${shortAddr(boundWallet)}` : 'this device'
 
-  const inkSub =
-    inkLocal > 0
-      ? `${fmtInk(verifiedInk)} verified · ${fmtInk(inkLocal)} local estimate`
-      : ink > 0
-        ? 'verified by the network · testnet points'
-        : 'testnet points · not money'
+  // New INK on a verified wallet: refresh its period standing (throttled; the server caches 5 s).
+  const lastRefresh = useRef(0)
+  useEffect(() => {
+    if (!verifiedAddr || ink <= 0) return
+    const t = Date.now()
+    if (t - lastRefresh.current < 10_000) return
+    lastRefresh.current = t
+    refreshWalletPayouts(verifiedAddr)
+  }, [ink, verifiedAddr])
 
   return (
     <section id="earnings" className={`earn earn-${phase}`} aria-labelledby="earn-h">
@@ -113,20 +274,25 @@ export function EarningsPanel() {
       </div>
 
       <div className="earn-ink">
-        <div className="label">ink earned</div>
-        <div className="earn-ink-v num" aria-label={`${fmtInk(ink)} INK`}>
-          {fmtInk(inkShown)}
+        <div className="label">ink this session</div>
+        <div className="earn-ink-v num" aria-label={live ? `${fmtInk(ink)} INK this session` : 'INK unavailable'}>
+          {live ? fmtInk(ink) : DASH}
           <span className="earn-ink-u">INK</span>
         </div>
-        <div className="earn-ink-sub mono">{inkSub}</div>
+        <div className="earn-ink-sub mono">{live ? `verified by the LUSCA server · credited to ${creditedTo}` : srv === 'connecting' ? 'connecting to the LUSCA server…' : UNREACHABLE_TEXT}</div>
       </div>
 
       <div className="earn-msg" aria-live="polite">
-        {phase === 'idle' && (
-          <p>
-            <b>Not earning yet.</b> Press <b>Start earning</b>. Detecting and benchmarking your GPU takes about 15 seconds, then verified jobs begin.
-          </p>
-        )}
+        {phase === 'idle' &&
+          (live ? (
+            <p>
+              <b>Not earning yet.</b> Press <b>Start earning</b>. Detecting and benchmarking your GPU takes about 15 seconds, then verified jobs begin.
+            </p>
+          ) : (
+            <p>
+              <b>Not earning yet.</b> Jobs come from the LUSCA server, which is not answering right now. Start earning becomes available when it does.
+            </p>
+          ))}
         {phase === 'starting' && (
           <div className="earn-prog">
             <div className="earn-prog-h mono">
@@ -145,9 +311,15 @@ export function EarningsPanel() {
           </div>
         )}
         {phase === 'earning' && (
-          <p className={`earn-mode ${live ? 'earn-mode-live' : ''}`}>
-            <span className={`led ${live ? 'on pulse' : 'white'}`} aria-hidden="true" />
-            {live ? 'Live. The server re-checks every job before it pays INK.' : 'Offline. The server is unreachable, so INK here is a local estimate and is not saved.'}
+          <p className="earn-mode earn-mode-live">
+            <span className="led on pulse" aria-hidden="true" />
+            Live. The server re-checks every job before it credits INK.
+          </p>
+        )}
+        {phase === 'waiting' && (
+          <p className="earn-mode">
+            <span className="led white pulse" aria-hidden="true" />
+            Waiting for the LUSCA server. No jobs run and no INK is counted until it answers; work resumes on its own.
           </p>
         )}
         {phase === 'paused' && (
@@ -157,7 +329,7 @@ export function EarningsPanel() {
         )}
         {phase === 'stopped' && (
           <p>
-            <b>Stopped.</b> Press Start earning to continue where you left off.
+            <b>Stopped.</b> Press Start earning to continue.
           </p>
         )}
         {phase === 'error' && (
@@ -167,19 +339,23 @@ export function EarningsPanel() {
         )}
       </div>
 
+      <PayoutBlock />
+
       <dl className="earn-grid">
         <div className="et">
           <dt className="label">jobs verified</dt>
-          <dd className="et-v num">{fmtInt(verified)}</dd>
+          <dd className="et-v num">{live || verified + failed > 0 ? fmtInt(verified) : DASH}</dd>
+          <dd className="et-sub mono">by the server · this session</dd>
         </div>
         <div className="et">
           <dt className="label">jobs failed</dt>
-          <dd className={`et-v num ${failed > 0 ? 'et-err' : ''}`}>{fmtInt(failed)}</dd>
+          <dd className={`et-v num ${failed > 0 ? 'et-err' : ''}`}>{live || verified + failed > 0 ? fmtInt(failed) : DASH}</dd>
+          <dd className="et-sub mono">rejected · this session</dd>
         </div>
         <div className="et">
           <dt className="label">your tier</dt>
           <dd className="et-v">
-            <span className="et-tier">{zinfo ? zinfo.zone : '—'}</span>
+            <span className="et-tier">{zinfo ? zinfo.zone : DASH}</span>
             <TierBars zone={zinfo?.zone ?? null} />
           </dd>
           <dd className="et-sub mono">{zinfo ? `×${zinfo.bonus.toFixed(2)} INK bonus` : 'set by the benchmark'}</dd>
@@ -187,44 +363,37 @@ export function EarningsPanel() {
         <div className="et">
           <dt className="label">gpu</dt>
           <dd className="et-v et-txt" title={gpu ?? undefined}>
-            {gpu ?? '—'}
+            {gpu ?? DASH}
           </dd>
           <dd className="et-sub mono">{gpu ? (cpu ? 'cpu path' : det?.isFallback ? 'software adapter' : 'webgpu') : 'found when you start'}</dd>
         </div>
         <div className="et">
           <dt className="label">speed</dt>
           <dd className="et-v num">
-            {bench ? fmtG(bench.gflops) : '—'}
+            {bench ? fmtG(bench.gflops) : DASH}
             {bench && <span className="et-u">GFLOPS</span>}
           </dd>
-          <dd className="et-sub mono">{lastJob ? `last job ${fmtG(lastJob.gflopsEff)} effective` : bench ? 'benchmark score' : 'measured when you start'}</dd>
+          <dd className="et-sub mono">{bench ? 'benchmark score' : 'measured when you start'}</dd>
         </div>
         <div className="et">
-          <dt className="label">ink goes to</dt>
-          <dd className="et-v et-txt">{payTo}</dd>
-          <dd className="et-sub mono">
-            {!wallet.address && wallet.available ? (
-              <button type="button" className="et-link" onClick={() => void wallet.connect()} disabled={wallet.connecting}>
-                {wallet.connecting ? 'linking…' : 'connect wallet (optional)'}
-              </button>
-            ) : wallet.address && active && boundWallet !== wallet.address ? (
-              'new wallet binds on next start'
-            ) : (
-              'optional · address only'
-            )}
+          <dt className="label">last job</dt>
+          <dd className="et-v num">
+            {lastJob ? fmtG(lastJob.gflopsEff) : DASH}
+            {lastJob && <span className="et-u">GFLOPS</span>}
           </dd>
+          <dd className="et-sub mono">{lastJob ? `${lastJob.rows}×${lastJob.cols}×${lastJob.dim} · ${lastJob.ms.toFixed(lastJob.ms < 10 ? 1 : 0)} ms` : 'effective speed'}</dd>
         </div>
       </dl>
 
       {active && (
         <div className="earn-ctl">
-          {phase === 'earning' ? (
-            <button type="button" className="btn lg" onClick={() => pause()}>
-              pause
-            </button>
-          ) : (
+          {phase === 'paused' ? (
             <button type="button" className="btn primary lg" onClick={() => resume()}>
               resume
+            </button>
+          ) : (
+            <button type="button" className="btn lg" onClick={() => pause()}>
+              pause
             </button>
           )}
           <button type="button" className="btn lg dc-stop" onClick={() => void stop()}>
@@ -234,7 +403,7 @@ export function EarningsPanel() {
       )}
 
       <div className="earn-foot mono">
-        <span>{live ? 'connected to the LUSCA server' : 'server offline · estimates only'}</span>
+        <span>{live ? 'connected to the LUSCA server' : srv === 'connecting' ? 'connecting to the LUSCA server…' : UNREACHABLE_TEXT}</span>
         <Link to="/earn">how rewards are paid →</Link>
       </div>
     </section>
@@ -248,6 +417,7 @@ export function EarnStrip() {
   const verified = useNeuron((s) => s.verified)
   const failed = useNeuron((s) => s.failed)
   const zone = useNeuron((s) => s.zone)
+  const live = useSampled((s) => s.conn === 'live', 500)
   const { pause, resume, stop } = useNeuron.getState()
   const [away, setAway] = useState(false)
 
@@ -259,7 +429,7 @@ export function EarnStrip() {
     return () => io.disconnect()
   }, [])
 
-  const show = away && (phase === 'earning' || phase === 'paused' || phase === 'starting')
+  const show = away && (phase === 'earning' || phase === 'paused' || phase === 'waiting' || phase === 'starting')
   if (!show) return null
   const zinfo = ZONES.find((z) => z.zone === zone)
   return (
@@ -268,7 +438,7 @@ export function EarnStrip() {
         <span className={ledClass(phase)} aria-hidden="true" />
         <span className="estrip-st mono">{phase === 'starting' ? `starting · ${step}/4` : PHASE_TEXT[phase]}</span>
         <span className="estrip-ink num">
-          {fmtInk(ink)}
+          {live ? fmtInk(ink) : DASH}
           <small>INK</small>
         </span>
         <span className="estrip-kv mono">
@@ -281,7 +451,7 @@ export function EarnStrip() {
         )}
       </button>
       <div className="estrip-ctl">
-        {phase === 'earning' && (
+        {(phase === 'earning' || phase === 'waiting') && (
           <button type="button" className="btn" onClick={() => pause()}>
             pause
           </button>

@@ -3,7 +3,9 @@ import { NavLink, Link, Outlet, useLocation } from 'react-router-dom'
 import { Logo } from './Logo'
 import { Boot } from './Boot'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
-import { useLive } from '@/lib/store'
+import { ConnBadge, connLed } from '@/components/ui/conn'
+import { useLive, CONN_TEXT } from '@/lib/store'
+import { useConn } from '@/lib/hooks'
 import { useWallet, shortAddr } from '@/lib/wallet'
 import { useSonar } from '@/lib/sonar'
 import { fmtCompact, fmtClock, fmtGflops, fmtInt } from '@/lib/format'
@@ -18,28 +20,111 @@ export const NAV = [
   { to: '/docs', label: 'Docs', n: '06' },
 ]
 
-/** Testnet legal pages: status bar (desktop/tablet) and the menu drawer (mobile). */
+/** Legal pages: status bar (desktop/tablet) and the menu drawer (mobile). */
 export const LEGAL = [
   { to: '/privacy', label: 'Privacy', n: 'L1' },
   { to: '/terms', label: 'Terms', n: 'L2' },
 ]
 
-function ConnBadge() {
-  const conn = useLive((s) => s.conn)
-  const label = conn === 'live' ? 'LIVE' : conn === 'replay' ? 'REPLAY' : conn === 'connecting' ? 'LINKING' : 'SIM'
+const VERIFY_HINT = 'Sign one plain-text message to receive SOL payouts. It is not a transaction and costs nothing.'
+
+/**
+ * Top-bar wallet control: Connect wallet → Verify → Verified (short address), with disconnect.
+ * Verification is one signed plain-text message and is only needed to receive SOL payouts.
+ */
+function BarWallet() {
+  const { status, address, connecting, error, connect, verify, disconnect, clearError } = useWallet()
+  const short = shortAddr(address)
   return (
-    <span className={`conn conn-${conn}`} title={conn === 'replay' ? 'No server reachable — replaying a recorded real crawl session' : conn === 'offline' ? 'No server and no recording — synthetic demo feed' : undefined}>
-      <span className={`led ${conn === 'live' ? 'on pulse' : conn === 'replay' ? 'white pulse' : ''}`} />
-      {label}
-    </span>
+    <div className="bar-wallet">
+      {status === 'none' && (
+        <button className="btn ghost bar-wallet-btn" onClick={() => void connect()} disabled={connecting}>
+          {connecting ? 'CONNECTING…' : 'CONNECT WALLET'}
+        </button>
+      )}
+      {status === 'connected' && (
+        <button className="btn ghost bar-wallet-btn" onClick={() => void verify()} title={VERIFY_HINT}>
+          VERIFY <span className="num dim">{short}</span>
+        </button>
+      )}
+      {status === 'verifying' && (
+        <button className="btn ghost bar-wallet-btn" disabled title="Approve the sign-in message in your wallet.">
+          VERIFYING…
+        </button>
+      )}
+      {status === 'verified' && (
+        <span className="bar-wallet-ok" title={`Verified wallet ${address ?? ''}`}>
+          <span className="led on" aria-hidden="true" /> VERIFIED <span className="num">{short}</span>
+        </span>
+      )}
+      {status !== 'none' && (
+        <button className="bar-wallet-x" onClick={() => void disconnect()} aria-label="Disconnect wallet" title="Disconnect wallet">
+          ×
+        </button>
+      )}
+      {error && (
+        <div className="wallet-err" role="alert">
+          <span>{error}</span>
+          <button className="wallet-err-x" onClick={clearError} aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Menu-drawer wallet items (mobile), same states as the top-bar control. */
+function NavWallet() {
+  const { status, address, connecting, error, connect, verify, disconnect, clearError } = useWallet()
+  const short = shortAddr(address)
+  return (
+    <>
+      {status === 'none' && (
+        <button className="nav-item" onClick={() => void connect()} disabled={connecting}>
+          <span className="nav-n">W</span>
+          {connecting ? 'connecting wallet…' : 'connect wallet'}
+        </button>
+      )}
+      {status === 'connected' && (
+        <button className="nav-item" onClick={() => void verify()} title={VERIFY_HINT}>
+          <span className="nav-n">W</span>
+          verify wallet {short}
+        </button>
+      )}
+      {status === 'verifying' && (
+        <button className="nav-item" disabled>
+          <span className="nav-n">W</span>
+          verifying… approve the message in your wallet
+        </button>
+      )}
+      {status === 'verified' && (
+        <span className="nav-item nav-static">
+          <span className="nav-n">W</span>
+          verified {short}
+        </span>
+      )}
+      {status !== 'none' && (
+        <button className="nav-item" onClick={() => void disconnect()}>
+          <span className="nav-n">×</span>
+          disconnect wallet
+        </button>
+      )}
+      {error && (
+        <button className="nav-item nav-err" onClick={clearError} role="alert" aria-label={`${error} Dismiss.`}>
+          <span className="nav-n">!</span>
+          {error}
+        </button>
+      )}
+    </>
   )
 }
 
 function TopBar() {
   const [open, setOpen] = useState(false)
   const loc = useLocation()
+  const conn = useConn()
   const pages = useLive((s) => s.stats.pages)
-  const { address, connect, connecting, disconnect } = useWallet()
   const sonar = useSonar()
   useEffect(() => setOpen(false), [loc.pathname])
 
@@ -48,7 +133,6 @@ function TopBar() {
       <Link to="/" className="brand" aria-label="LUSCA home">
         <Logo size={22} live />
         <span className="wordmark">LUSCA</span>
-        <span className="tag brand-tag">TESTNET 0.1</span>
       </Link>
 
       <nav className={`nav ${open ? 'open' : ''}`} aria-label="Primary">
@@ -59,10 +143,7 @@ function TopBar() {
           </NavLink>
         ))}
         <div className="nav-extra">
-          <button className="nav-item" onClick={() => void (address ? disconnect() : connect())}>
-            <span className="nav-n">W</span>
-            {address ? `wallet ${shortAddr(address)} · disconnect` : connecting ? 'linking wallet…' : 'connect wallet'}
-          </button>
+          <NavWallet />
           <button className="nav-item" onClick={sonar.toggle} aria-pressed={sonar.on}>
             <span className="nav-n">S</span>
             sonar {sonar.on ? 'on' : 'off'}
@@ -79,13 +160,11 @@ function TopBar() {
       </nav>
 
       <div className="bar-right">
-        <ConnBadge />
+        <ConnBadge className="conn" />
         <span className="bar-stat num">
-          {fmtInt(pages)} <span className="dim">PAGES</span>
+          {fmtInt(conn === 'live' ? pages : null)} <span className="dim">PAGES</span>
         </span>
-        <button className="btn ghost bar-wallet" onClick={() => void connect()} disabled={connecting}>
-          {address ? shortAddr(address) : connecting ? 'LINKING…' : 'WALLET'}
-        </button>
+        <BarWallet />
         <Link to="/node" className="btn primary bar-cta">
           START EARNING
         </Link>
@@ -101,44 +180,53 @@ function TopBar() {
 function StatusBar() {
   const stats = useLive((s) => s.stats)
   const model = useLive((s) => s.model)
-  const conn = useLive((s) => s.conn)
+  const arms = useLive((s) => s.sectors.length)
+  const conn = useConn()
+  const live = conn === 'live'
   const sonar = useSonar()
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
   }, [])
+  // Every value below comes from the server; while it is unreachable each one reads "—".
+  const v = (n: number) => (live ? n : null)
   return (
     <footer className="statusbar mono">
       <span className="sb-seg sb-brand">
-        <span className={`led ${conn === 'live' ? 'on' : 'white'}`} /> lusca
+        <span className={connLed(conn)} aria-hidden="true" /> lusca
       </span>
+      {!live && (
+        <span className="sb-seg sb-conn" role="status">
+          {CONN_TEXT[conn]}
+        </span>
+      )}
       <span className="sb-seg">
-        <b>{stats.agentsActive}</b>/{stats.agentsTotal} agents
+        <b>{fmtInt(v(stats.agentsActive))}</b>/{fmtInt(v(stats.agentsTotal))} agents
       </span>
       {/* widest-first drop order keeps the legal links and the clock on screen:
           hide-lg ≤1300 · hide-md ≤1100 · hide-tab ≤720 · hide-sm ≤600 · hide-xs ≤400 */}
-      <span className="sb-seg hide-lg">8 arms</span>
+      <span className="sb-seg hide-lg">{fmtInt(live && arms > 0 ? arms : null)} arms</span>
       <span className="sb-seg">
-        <b>{fmtInt(stats.pages)}</b> pages
+        <b>{fmtInt(v(stats.pages))}</b> pages
       </span>
       <span className="sb-seg hide-sm hide-tab">
-        <b>{fmtCompact(stats.tokens)}</b> tok
+        <b>{fmtCompact(v(stats.tokens))}</b> tok
       </span>
       <span className="sb-seg hide-sm hide-lg">
-        <b>{fmtInt(stats.domains)}</b> hosts
+        <b>{fmtInt(v(stats.domains))}</b> hosts
       </span>
       <span className="sb-seg hide-md">
-        sepia <b>step {fmtInt(model.step)}</b> loss <b>{model.loss ? model.loss.toFixed(3) : '—'}</b>
+        sepia <b>step {fmtInt(v(model.step))}</b> loss <b>{live && model.loss ? model.loss.toFixed(3) : '—'}</b>
       </span>
       <span className="sb-seg hide-md">
-        <b>{stats.neurons}</b> neurons · {fmtGflops(stats.gflops)}
+        <b>{fmtInt(v(stats.neurons))}</b> neurons · {live ? fmtGflops(stats.gflops) : '—'}
       </span>
       <span className="sb-fill" />
-      <button className={`sb-seg sb-btn hide-tab ${sonar.on ? 'on' : ''}`} onClick={sonar.toggle} aria-pressed={sonar.on} title="Sonar: hear pages being swallowed">
+      <button className={`sb-seg sb-btn hide-tab ${sonar.on ? 'on' : ''}`} onClick={sonar.toggle} aria-pressed={sonar.on} title="Sonar: one audio cue per ingested page">
         sonar {sonar.on ? 'on' : 'off'}
       </button>
-      <span className="sb-seg hide-sm hide-lg">{fmtCompact(stats.pagesPerMin, 0)} pg/min</span>
+      <span className="sb-seg hide-sm hide-lg">{fmtCompact(v(stats.pagesPerMin), 0)} pg/min</span>
       <nav className="sb-legal hide-sm" aria-label="Legal">
         {LEGAL.map((l) => (
           <NavLink key={l.to} to={l.to} className={({ isActive }) => `sb-seg sb-link ${isActive ? 'on' : ''}`}>

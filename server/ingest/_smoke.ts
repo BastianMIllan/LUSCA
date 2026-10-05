@@ -1,12 +1,12 @@
 // Throwaway live smoke test for the crawler.
-//   npx tsx server/crawler/_smoke.ts [seconds=75] [dataDir=<tmp>] [agents=8] [pace=0]
+//   npx tsx server/ingest/_smoke.ts [seconds=75] [dataDir=<tmp>] [agents=8] [pace=0]
 // Crawls the real web, then prints stats + politeness audit (per-host request gaps
 // and max concurrency measured by wrapping global fetch).
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerMsg } from '../../shared/protocol.ts'
-import { createCrawler } from './crawler.ts'
+import { createIngest } from './pipeline.ts'
 
 const seconds = Number(process.argv[2] ?? 75)
 const dataDir = process.argv[3] && process.argv[3] !== '-' ? process.argv[3] : mkdtempSync(join(tmpdir(), 'lusca-smoke-'))
@@ -77,7 +77,7 @@ const emit = (m: ServerMsg) => {
   }
 }
 
-const crawler = createCrawler({
+const crawler = createIngest({
   agents: agentsN,
   dataDir,
   pace,

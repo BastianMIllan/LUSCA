@@ -1,4 +1,5 @@
-import { useSampled } from '@/lib/hooks'
+import { useConn, useSampled } from '@/lib/hooks'
+import { CONN_TEXT } from '@/lib/store'
 import { fmtClock, fmtCompact, shortUrl } from '@/lib/format'
 import { SECTORS } from '@shared/sectors'
 
@@ -11,6 +12,7 @@ interface Ev {
 }
 
 export function Tape({ limit = 40 }: { limit?: number }) {
+  const conn = useConn(500)
   const evs = useSampled((s) => {
     const out: Ev[] = []
     for (const p of s.pages.slice(0, limit)) {
@@ -43,7 +45,7 @@ export function Tape({ limit = 40 }: { limit?: number }) {
           </span>
         </li>
       ))}
-      {!evs.length && <li className="tp tp-empty label">waiting for the first page…</li>}
+      {!evs.length && <li className="tp tp-empty label">{conn === 'live' ? 'waiting for the first page…' : CONN_TEXT[conn]}</li>}
     </ol>
   )
 }

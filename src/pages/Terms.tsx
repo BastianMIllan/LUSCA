@@ -6,10 +6,10 @@ const REVISED = '2026-10-05'
 
 const FACTS: LegalFact[] = [
   { k: 'minimum age', v: '18+' },
-  { k: 'INK cash value', v: 'none' },
-  { k: 'ledger', v: 'may reset' },
+  { k: 'payouts', v: 'SOL' },
+  { k: 'guaranteed amount', v: 'none' },
   { k: 'electricity', v: 'yours' },
-  { k: 'warranty', v: 'none' },
+  { k: 'taxes', v: 'yours' },
 ]
 
 const SECTIONS: LegalSection[] = [
@@ -19,8 +19,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          LUSCA is an experimental testnet: a crawler that reads public crypto web pages, a small language model (SEPIA) trained live on what it
-          reads, and an optional network of volunteer GPUs (“neurons”) that do work the server can check. It is a free research demo.
+          LUSCA is a data pipeline and compute network: agents fetch public crypto web pages into a corpus, a small language model (SEPIA) trains on
+          that corpus, and an optional network of browser GPUs (“neurons”) runs jobs the server can verify. Verified work earns INK.
         </p>
         <p>By using LUSCA you agree to these terms. If you do not agree, do not use it.</p>
       </>
@@ -32,7 +32,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <ul>
         <li>
-          You must be <b>18 or older</b>, or the age of majority where you live if that is higher, to connect a wallet, run a neuron or earn INK.
+          You must be <b>18 or older</b>, or the age of majority where you live if that is higher, to connect a wallet, run a neuron, earn INK or
+          receive payouts.
         </li>
         <li>Do not use LUSCA where the law that applies to you does not allow it.</li>
       </ul>
@@ -40,23 +41,43 @@ const SECTIONS: LegalSection[] = [
   },
   {
     id: 't-ink',
-    title: 'INK is testnet points',
+    title: 'INK and payouts',
     body: (
       <ul>
         <li>
-          <b>INK has no monetary value.</b> It is a count of verified work on a test network: not money, not a token, not a security and not an
-          investment, and it gives no claim to revenue, assets or anything else.
-        </li>
-        <li>INK cannot be bought, sold, transferred or redeemed.</li>
-        <li>
-          <b>The ledger may be reset, corrected or deleted at any time</b>, with or without notice. INK earned through bugs, duplicate identities or
-          invalid work may be removed.
+          <b>INK is points for verified GPU work.</b> Each payout period, the payout pool is split by INK and paid in SOL to verified wallets. INK
+          itself is not a token and cannot be bought, sold or transferred.
         </li>
         <li>
-          Plans and proposals described elsewhere on this site, for example on the <Link to="/earn">rewards</Link> page, are ideas and not promises.
-          They may never happen, and testnet INK carries no right to anything under them.
+          The payout pool is funded from the treasury wallet, which receives the project owner’s token creator fees. The pool for a period is a
+          capped share of the treasury balance after a reserve and fees; per-wallet caps and a minimum payout apply, and amounts above the cap or below
+          the minimum carry over to later periods. The current schedule and parameters are shown on the <Link to="/earn">Rewards</Link> page.
+        </li>
+        <li>
+          <b>No amount is guaranteed.</b> The pool depends on the treasury balance, which can be zero. If the pool has not been funded, no payout is
+          made for that period.
+        </li>
+        <li>
+          To receive SOL you verify a wallet by signing one plain-text message. Earning INK does not require a wallet. When you verify, the INK this
+          device earned in the current payout period moves to your wallet once. INK earned in earlier periods without a verified wallet is not paid out.
+        </li>
+        <li>
+          Payout parameters may change. Changes are announced on the <Link to="/earn">Rewards</Link> page before they apply.
+        </li>
+        <li>
+          INK earned through bugs, duplicate identities or invalid work may be removed, and payouts for it may be withheld.
         </li>
       </ul>
+    ),
+  },
+  {
+    id: 't-taxes',
+    title: 'Taxes',
+    body: (
+      <p>
+        SOL you receive may be taxable where you live. <b>Reporting and paying any taxes is your responsibility.</b> LUSCA does not withhold tax or
+        issue tax documents.
+      </p>
     ),
   },
   {
@@ -65,7 +86,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <ul>
         <li>
-          Running a neuron uses your GPU or CPU. <b>You pay for your own electricity</b>, wear and any data costs, and nobody reimburses them.
+          Running a neuron uses your GPU or CPU. <b>You pay for your own electricity</b>, wear and any data costs, and nobody reimburses them. Payouts
+          may be lower than those costs.
         </li>
         <li>Only run it on hardware you own or are allowed to use. Do not run it on work, school or shared machines without permission.</li>
         <li>
@@ -98,26 +120,30 @@ const SECTIONS: LegalSection[] = [
     title: 'Wallets',
     body: (
       <ul>
-        <li>LUSCA only reads your wallet’s public address, to attribute INK. It never asks you to sign anything or send a transaction.</li>
+        <li>
+          LUSCA reads your wallet’s public address and asks it to sign one plain-text verification message. It never asks for a transaction and
+          signing costs nothing.
+        </li>
         <li>
           LUSCA will never ask for a private key or seed phrase. Anyone who does in LUSCA’s name is not LUSCA. Your wallet and its security are your
           responsibility.
         </li>
+        <li>Payouts sent to the verified address are final. Check that you control the wallet you verify.</li>
       </ul>
     ),
   },
   {
     id: 't-content',
-    title: 'Crawled pages and model output',
+    title: 'Corpus and model output',
     body: (
       <ul>
         <li>
-          The dataset holds public web pages fetched by the crawler. Their authors keep their rights; LUSCA claims no ownership of them. Site owners can
-          opt out, as described in the <Link to="/privacy">privacy</Link> page and the <Link to="/docs/ethics">crawler ethics</Link> docs.
+          The corpus holds public web pages fetched by LUSCA’s agents. Their authors keep their rights; LUSCA claims no ownership of them. Site owners
+          can opt out, as described in the <Link to="/privacy">privacy</Link> page and the <Link to="/docs/ethics">data ethics</Link> docs.
         </li>
         <li>
-          SEPIA is a tiny experimental model. Its output is often wrong or nonsensical and may repeat fragments of crawled text. It is not advice of any
-          kind, financial or otherwise.
+          SEPIA is a small experimental model. Its output is often wrong and may repeat fragments of fetched text. It is not advice of any kind,
+          financial or otherwise.
         </li>
       </ul>
     ),
@@ -137,9 +163,9 @@ const SECTIONS: LegalSection[] = [
     title: 'Limits on liability',
     body: (
       <p>
-        As far as the law allows, the people who run LUSCA are not liable for any loss or damage from using it, including lost INK, hardware damage,
-        electricity costs, lost data, or indirect or consequential losses. Where liability cannot be excluded, it is limited to the minimum the law
-        allows.
+        As far as the law allows, the people who run LUSCA are not liable for any loss or damage from using it, including lost INK, missed or delayed
+        payouts, hardware damage, electricity costs, lost data, or indirect or consequential losses. Where liability cannot be excluded, it is limited
+        to the minimum the law allows.
       </p>
     ),
   },
@@ -148,8 +174,8 @@ const SECTIONS: LegalSection[] = [
     title: 'Changes',
     body: (
       <p>
-        These terms may change as the testnet changes. The revision date at the top shows the latest version. Using LUSCA after a change means you
-        accept the new version.
+        These terms may change. The revision date at the top shows the latest version, and changes to payout parameters are announced on the{' '}
+        <Link to="/earn">Rewards</Link> page before they apply. Using LUSCA after a change means you accept the new version.
       </p>
     ),
   },
@@ -172,7 +198,7 @@ export default function Terms() {
     <LegalDoc
       doc="terms"
       title="Terms"
-      kicker="the rules of the testnet, in plain language."
+      kicker="Rules for using LUSCA, earning INK and receiving payouts."
       revised={REVISED}
       facts={FACTS}
       sections={SECTIONS}

@@ -4,7 +4,10 @@
 //      │  vectors / markSemanticDup             │
 //      ▼                                        │
 //   coordinator (GPU neurons, INK ledger)       │
-//      └────────────── emit ─────────────┬──────┘
+//      │  PayoutLedger            auth (wallet sign-in tokens)
+//      ▼                                        │
+//   payouts (SOL per period) ──onUpdate──┐      │
+//      └────────────── emit ─────────────┼──────┘
 //                                        ▼
 //                          hub (REST + /ws + static dist/)
 //
@@ -24,6 +27,12 @@
 //      LUSCA_REQUIRE_DISK=1 (refuse to boot unless LUSCA_DATA is on its own mount)
 //      LUSCA_SHUTDOWN_TIMEOUT_S (25; force exit after this, above the crawler's 15 s drain)
 //      LUSCA_LEDGER_RESET=1 (start a fresh INK ledger when ledger.json is unreadable)
+//      LUSCA_AUTH_SECRET (wallet session-token HMAC key; unset → generated once into <data>/auth.secret)
+//      LUSCA_PUBLIC_HOST (host named in the sign-in message; default: the request Host header)
+//      LUSCA_PAYOUTS (off | dryrun | live) · LUSCA_SOLANA_RPC · LUSCA_SOLANA_CLUSTER
+//      LUSCA_TREASURY_SECRET · LUSCA_TREASURY_ADDRESS · LUSCA_PAYOUT_EVERY_H (12) · LUSCA_PAYOUT_SHARE (0.5)
+//      LUSCA_PAYOUT_RESERVE_SOL (0.05) · LUSCA_PAYOUT_MAX_SOL (5) · LUSCA_PAYOUT_MAX_WALLET_SOL (1)
+//      LUSCA_PAYOUT_MIN_SOL (0.001) — see server/payouts/config.ts
 //      NODE_ENV=development disables static serving of dist/.
 //
 // One process per data directory: <data>/.lock holds the owner's pid (refreshed every
@@ -33,9 +42,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createCrawler } from './crawler/crawler.ts'
+import { createIngest } from './ingest/pipeline.ts'
 import { createTrainer } from './trainer/trainer.ts'
 import { createCoordinator } from './neurons/coordinator.ts'
+import { createAuth, type Auth } from './auth/auth.ts'
+import { resolvePayoutConfig } from './payouts/config.ts'
+import { createPayouts } from './payouts/index.ts'
 import { createHub, ansi, log, DEFAULT_HUB_LIMITS, type HealthReport } from './http.ts'
 import type { CrawlerApi, TrainerApi } from './contracts.ts'
 import type { LuscaCoordinator } from './neurons/coordinator.ts'
@@ -308,6 +320,8 @@ function healthReport(trainer: TrainerApi): HealthReport {
 
 // ─── boot ───────────────────────────────────────────────────────────────────
 
+let PAYOUT_MODE = 'off'
+
 function banner(port: number, serving: boolean) {
   const art = [
     '  _      _    _  _____  _____          ',
@@ -334,6 +348,7 @@ function banner(port: number, serving: boolean) {
     row('API', `http://localhost:${port}/api/hello`),
     row('Health', `http://localhost:${port}/api/health`),
     row('Socket', `ws://localhost:${port}/ws`),
+    row('Payouts', PAYOUT_MODE),
     ...(HOST && HOST !== '0.0.0.0' && HOST !== '::' ? [] : lan.slice(0, 3).map((ip) => row('Network', `http://${ip}:${port}`))),
     row('Data', DATA_DIR),
     '',
@@ -378,9 +393,17 @@ async function main() {
 
   let crawler: CrawlerApi
   let coordinator: LuscaCoordinator
+  let auth: Auth
+  let payouts: ReturnType<typeof createPayouts>
   try {
+    auth = createAuth({
+      dataDir: DATA_DIR,
+      secret: process.env.LUSCA_AUTH_SECRET ?? null,
+      publicHost: process.env.LUSCA_PUBLIC_HOST ?? null,
+      log: (level, msg) => log[level]('auth', msg),
+    })
     trainer = createTrainer({ dataDir: DATA_DIR, emit: hub.emit })
-    crawler = createCrawler({
+    crawler = createIngest({
       agents: AGENTS,
       dataDir: DATA_DIR,
       pace: PACE,
@@ -403,13 +426,23 @@ async function main() {
         noteCoordinatorLog(msg)
         log[level]('neurons', msg)
       },
+      auth,
+    })
+    const payoutConfig = resolvePayoutConfig(process.env)
+    PAYOUT_MODE = payoutConfig.mode
+    payouts = createPayouts({
+      ledger: coordinator.payouts,
+      dataDir: DATA_DIR,
+      config: payoutConfig,
+      log: (level, msg) => log[level]('payouts', msg),
+      onUpdate: (overview) => hub.emit({ t: 'payout', overview }),
     })
   } catch (e) {
     // A module that cannot even be constructed is a deployment bug, not a runtime hiccup.
     log.error('boot', 'failed to construct modules:', (e as Error)?.stack ?? e)
     process.exit(1)
   }
-  hub.bind({ crawler, trainer, coordinator })
+  hub.bind({ crawler, trainer, coordinator, auth, payouts })
 
   let port: number
   try {
@@ -434,6 +467,11 @@ async function main() {
     crawler.start()
   } catch (e) {
     log.error('crawler', 'start failed:', (e as Error)?.stack ?? e)
+  }
+  try {
+    payouts.start()
+  } catch (e) {
+    log.error('payouts', 'start failed:', (e as Error)?.stack ?? e)
   }
 
   // ── graceful shutdown ──
@@ -460,7 +498,8 @@ async function main() {
       }
     }
     await step('hub', () => hub.close())
-    await Promise.all([step('crawler', () => crawler.stop()), step('trainer', () => trainer.stop())])
+    // Payouts first: an in-flight period close / send settles before the ledger's final save.
+    await Promise.all([step('payouts', () => payouts.stop()), step('crawler', () => crawler.stop()), step('trainer', () => trainer.stop())])
     await step('coordinator', () => coordinator.stop())
     log.info('process', 'bye.')
     process.exit(0)

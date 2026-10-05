@@ -6,9 +6,9 @@ const REVISED = '2026-10-05'
 
 const FACTS: LegalFact[] = [
   { k: 'cookies set', v: '0' },
-  { k: 'signatures requested', v: '0' },
+  { k: 'messages to sign', v: '1, optional' },
+  { k: 'transactions requested', v: 'never' },
   { k: 'private keys asked for', v: 'never' },
-  { k: 'accounts / emails', v: 'none' },
 ]
 
 const COLLECT: { what: string; when: string; why: string; where: string }[] = [
@@ -19,15 +19,9 @@ const COLLECT: { what: string; when: string; why: string; where: string }[] = [
     where: 'Server memory only; not written to the INK ledger. The hosting provider may keep its own request logs.',
   },
   {
-    what: 'Wallet address (optional)',
-    when: 'Only if you connect a Solana wallet.',
-    why: 'To attribute the INK your neuron earns to you.',
-    where: 'Your browser (local storage) and, once your neuron works, the INK ledger on the server.',
-  },
-  {
     what: 'Device id',
     when: 'When you run a neuron.',
-    why: 'A random id made in your browser, so INK can accrue without a wallet.',
+    why: 'A random id generated in your browser, so INK can accrue without a wallet.',
     where: 'Your browser (local storage) and the INK ledger.',
   },
   {
@@ -39,8 +33,26 @@ const COLLECT: { what: string; when: string; why: string; where: string }[] = [
   {
     what: 'Job results',
     when: 'While your neuron works.',
-    why: 'Spot-checked on the server to award INK; used to flag duplicate pages in the dataset.',
-    where: 'Per-account totals in the INK ledger; duplicate flags in the dataset.',
+    why: 'Spot-checked on the server to award INK; used to flag duplicate pages in the corpus.',
+    where: 'Per-account totals in the INK ledger; duplicate flags in the corpus.',
+  },
+  {
+    what: 'Wallet address (optional)',
+    when: 'Only if you connect a Solana wallet.',
+    why: 'To attribute INK to the wallet and to send SOL payouts to it.',
+    where: 'Your browser (local storage), the INK ledger and the payout records on the server.',
+  },
+  {
+    what: 'Verification signature (optional)',
+    when: 'Once, when you verify a wallet to receive SOL.',
+    why: 'Proves you control the address. It signs a plain-text message: no transaction, no cost.',
+    where: 'Checked on the server and discarded. Only the result is kept, plus a session token in your browser.',
+  },
+  {
+    what: 'Payout records',
+    when: 'Each payout period in which your verified wallet is paid.',
+    why: 'To track amounts owed, paid and carried over.',
+    where: 'The server’s payout records. Each SOL transfer is also public on the Solana blockchain.',
   },
   {
     what: 'What you type',
@@ -53,17 +65,24 @@ const COLLECT: { what: string; when: string; why: string; where: string }[] = [
 const SECTIONS: LegalSection[] = [
   {
     id: 'p-short',
-    title: 'The short version',
+    title: 'Summary',
     body: (
       <ul>
-        <li>LUSCA is a testnet. There are no accounts and no cookies.</li>
+        <li>There are no accounts and no cookies.</li>
         <li>Your IP address is used for rate limits and abuse protection.</li>
         <li>
-          If you run a neuron, the server receives a random device id, your GPU’s name and benchmark, and the results of the jobs you run. Connecting a
-          wallet adds its public address.
+          If you run a neuron, the server receives a random device id, your GPU’s name and benchmark, and the results of the jobs you run. Earning INK
+          needs no wallet.
         </li>
-        <li>LUSCA never asks for a signature, a transaction, a private key or a seed phrase.</li>
-        <li>INK is testnet points with no monetary value.</li>
+        <li>
+          To receive SOL payouts you connect a Solana wallet and sign one plain-text message to verify it. The server keeps the verification result,
+          not the signature; your browser keeps a session token.
+        </li>
+        <li>LUSCA never asks for a transaction, a private key or a seed phrase.</li>
+        <li>
+          INK is points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets. See{' '}
+          <Link to="/earn">Rewards</Link>.
+        </li>
       </ul>
     ),
   },
@@ -94,7 +113,7 @@ const SECTIONS: LegalSection[] = [
             ))}
           </tbody>
         </table>
-        <p>Watching the site without a wallet and without running a neuron uses only your IP address, for rate limits.</p>
+        <p>Viewing the site without a wallet and without running a neuron uses only your IP address, for rate limits.</p>
       </>
     ),
   },
@@ -104,8 +123,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <ul>
         <li>
-          <b>No signatures, transactions, private keys or seed phrases.</b> Connecting a wallet only reads its public address. Anyone asking for more in
-          LUSCA’s name is not LUSCA.
+          <b>No transactions, private keys or seed phrases.</b> The only thing LUSCA asks a wallet to sign is one plain-text verification message.
+          Anyone asking for more in LUSCA’s name is not LUSCA.
         </li>
         <li>
           <b>No cookies, ad trackers or third-party analytics.</b> The app, its fonts and its data are served from LUSCA’s own server.
@@ -114,7 +133,7 @@ const SECTIONS: LegalSection[] = [
           <b>No name, email address or phone number.</b> There is nothing to sign up for.
         </li>
         <li>
-          <b>Nothing from your files.</b> Your GPU only works on number vectors made from public web pages that the crawler fetched.
+          <b>Nothing from your files.</b> Your GPU only processes number vectors derived from public web pages the agents fetched.
         </li>
       </ul>
     ),
@@ -131,6 +150,12 @@ const SECTIONS: LegalSection[] = [
               <code>lusca.wallet</code>
             </dt>
             <dd>the wallet address you connected · removed when you disconnect</dd>
+          </div>
+          <div className="kv">
+            <dt>
+              <code>lusca.walletAuth</code>
+            </dt>
+            <dd>session token from wallet verification · expires after 30 days · removed when you disconnect</dd>
           </div>
           <div className="kv">
             <dt>
@@ -152,8 +177,9 @@ const SECTIONS: LegalSection[] = [
           </div>
         </dl>
         <p>
-          The wallet address and device id are sent to the server only when you run a neuron. INK earned under an old device id stays with that id if
-          you reset it.
+          The wallet address, session token and device id are sent to the server only when you verify a wallet, run a neuron, view your
+          payouts, or add an agent (the agent's public owner field is your connected wallet address). INK earned under an
+          old device id stays with that id if you reset it.
         </p>
       </>
     ),
@@ -167,6 +193,9 @@ const SECTIONS: LegalSection[] = [
           The leaderboard and the live view show each neuron’s label (by default its GPU name), zone, speed, jobs and INK, together with the wallet
           address it earns under, usually shortened.
         </li>
+        <li>
+          Payout history shows wallet addresses, amounts and transaction signatures. SOL transfers are permanently public on the Solana blockchain.
+        </li>
         <li>Agent names and the owner field you type when adding an agent are shown to everyone.</li>
         <li>Do not put personal information in labels, agent names or owner fields.</li>
       </ul>
@@ -178,23 +207,21 @@ const SECTIONS: LegalSection[] = [
     body: (
       <ul>
         <li>Rate-limit state lives in memory and is gone when the server restarts.</li>
-        <li>
-          The INK ledger and the crawled dataset live on the server’s disk until they are removed. This is a testnet:{' '}
-          <b>the ledger may be reset at any time</b>, which deletes every balance.
-        </li>
-        <li>The host that runs LUSCA (currently Render) keeps its own logs under its own policy.</li>
+        <li>The INK ledger, payout records and the corpus live on the server’s disk until they are removed.</li>
+        <li>On-chain payout transactions cannot be removed by anyone.</li>
+        <li>The host that runs LUSCA keeps its own logs under its own policy.</li>
       </ul>
     ),
   },
   {
-    id: 'p-crawler',
-    title: 'The crawler, and site owners',
+    id: 'p-agents',
+    title: 'Data agents and site owners',
     body: (
       <>
         <p>
-          LUSCA’s crawler identifies itself as <code>LuscaBot</code>, fetches public pages only, and follows robots.txt (rules for LuscaBot and for{' '}
-          <code>*</code>), <code>Crawl-delay</code>, and page-level <code>noindex</code>. Because crawled pages train SEPIA, it also treats opt-outs
-          aimed at AI-training crawlers (such as GPTBot, CCBot and Google-Extended) as binding on itself.
+          LUSCA’s data agents identify themselves as <code>LuscaBot</code>, fetch public pages only, and follow robots.txt (rules for LuscaBot and for{' '}
+          <code>*</code>), its per-host delay directive, and page-level <code>noindex</code>. Because fetched pages train SEPIA, the agents also treat
+          opt-outs aimed at AI-training bots (such as GPTBot, CCBot and Google-Extended) as binding on themselves.
         </p>
         <p>To keep LUSCA off a whole site, add this to its robots.txt:</p>
         <pre className="lg-code mono">
@@ -202,9 +229,9 @@ const SECTIONS: LegalSection[] = [
           {'User-agent: LuscaBot\nDisallow: /'}
         </pre>
         <p>
-          robots.txt is cached for up to an hour, so a change applies within the hour. Crawled pages can contain names or text that people posted
-          publicly; to ask for pages to be removed from the dataset, use the contact below. The full rules are in{' '}
-          <Link to="/docs/ethics">crawler ethics</Link>.
+          robots.txt is cached for up to an hour, so a change applies within the hour. Fetched pages can contain names or text that people posted
+          publicly; to ask for pages to be removed from the corpus, use the contact below. The full rules are in{' '}
+          <Link to="/docs/ethics">data ethics</Link>.
         </p>
       </>
     ),
@@ -214,11 +241,12 @@ const SECTIONS: LegalSection[] = [
     title: 'Your choices',
     body: (
       <ul>
-        <li>Watch without connecting a wallet or running a neuron.</li>
-        <li>Disconnect your wallet at any time from the wallet button or the menu.</li>
+        <li>Use the site without connecting a wallet or running a neuron.</li>
+        <li>Earn INK without a wallet; connect and verify one only if you want SOL payouts.</li>
+        <li>Disconnect your wallet at any time from the wallet button or the menu. This clears the stored address and session token.</li>
         <li>Stop the neuron at any time. Closing the tab stops it too.</li>
-        <li>Clear this site’s data in your browser to remove the stored wallet address and device id.</li>
-        <li>Ask for your ledger entries to be removed through the contact below.</li>
+        <li>Clear this site’s data in your browser to remove everything listed above.</li>
+        <li>Ask for your ledger entries to be removed through the contact below. On-chain transactions cannot be removed.</li>
       </ul>
     ),
   },
@@ -241,7 +269,7 @@ export default function Privacy() {
     <LegalDoc
       doc="privacy"
       title="Privacy"
-      kicker="what lusca collects, what it doesn’t, and where it goes."
+      kicker="What LUSCA collects, what it does not, and where it is stored."
       revised={REVISED}
       facts={FACTS}
       sections={SECTIONS}

@@ -24,7 +24,7 @@ export const SPAWN_TTL_MS = 3 * 60 * 60_000
 /** Error codes CrawlerApi.spawn() attaches as `err.code`. */
 export type SpawnErrorCode = 'name-taken' | 'cap'
 
-/** server/crawler/crawler.ts — `export function createCrawler(opts): CrawlerApi` */
+/** server/ingest/pipeline.ts — `export function createIngest(opts): CrawlerApi` */
 export interface CrawlerOptions {
   agents: number;             // genesis agent count (default 24 → 3 per arm)
   dataDir: string;            // where dataset.jsonl lives (server/data)
@@ -98,6 +98,43 @@ export interface CoordinatorApi {
   disconnect(conn: NeuronConn): void;
   neurons(): NeuronInfo[];
   stats(): Pick<Stats, 'neurons' | 'gflops' | 'jobsDone' | 'jobsVerified' | 'inkIssued'>;
+}
+
+/** One verified wallet's INK in the current payout period. */
+export interface PeriodSnapshotRow {
+  wallet: string;
+  ink: number;
+}
+
+/**
+ * What the payout engine (server/payouts) needs from the INK ledger (server/neurons/coordinator.ts).
+ * Period INK is INK earned since the last closed period, plus carry-over from it.
+ */
+export interface PayoutLedger {
+  /** Current-period INK of every verified wallet holding some (largest first). */
+  periodSnapshot(): PeriodSnapshotRow[];
+  /**
+   * Close a period atomically (one synchronous call): snapshot → `plan(snapshot)` → reset every
+   * account's period INK, add `carry` (wallet → INK) back, record the period as closed, save the
+   * ledger synchronously. `plan` must persist the period plan before it returns; if it throws,
+   * nothing changes. Returns the snapshot.
+   */
+  closePeriod(periodId: string, endsAt: number, plan: (snapshot: PeriodSnapshotRow[]) => Record<string, number>): PeriodSnapshotRow[];
+  /**
+   * Restart recovery: the plan of `periodId` is on disk but the ledger reset was not saved.
+   * Subtracts the planned INK and adds the carry. No-op (false) when the ledger already has it.
+   */
+  reconcileClose(periodId: string, endsAt: number, snapshot: PeriodSnapshotRow[], carry: Record<string, number>): boolean;
+  /** Add INK back to a wallet's current period (a payout that failed on-chain). Saved synchronously. */
+  carryBack(wallet: string, ink: number): void;
+  /** Last period whose reset is applied to the ledger. */
+  lastClosed(): { id: string; endsAt: number } | null;
+  /** Lifetime INK credited to a wallet. */
+  lifetimeInk(wallet: string): number;
+  /** Current-period INK of a verified wallet (0 otherwise). */
+  periodInk(wallet: string): number;
+  /** The wallet proved ownership (signed message) and holds a ledger account. */
+  isVerified(wallet: string): boolean;
 }
 
 export type { SimJob, SimResult }

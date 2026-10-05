@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { ZONES } from '@shared/protocol'
 import type { Zone } from '@shared/protocol'
 import { useNeuron } from '@/lib/gpu'
-import { useTween } from '@/lib/hooks'
 import { Stage } from './Stage'
 import type { StageState } from './Stage'
 import { bandPos, depthFor, deviceName, fmtG, fmtM, scrollToId, zoneIdx } from './util'
@@ -35,7 +34,7 @@ export function ZoneGauge({ zone, depth, active }: { zone: Zone | null; depth: n
   const dropped = active && inView && zone !== null
   const pos = dropped ? bandPos(depth) : 0
   const zi = zoneIdx(zone)
-  const shownDepth = useTween(dropped ? depth : 0, 0.045)
+  const shownDepth = depth // the marker moves; the label shows the real value only
 
   return (
     <div className="zg" ref={ref}>

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
 import type { AgentState } from '@shared/protocol'
 import { bus } from '@/lib/bus'
-import { useSampled } from '@/lib/hooks'
+import { useIsLive, useSampled } from '@/lib/hooks'
 import { useLive } from '@/lib/store'
+import { DASH, fmtInt } from '@/lib/format'
 import { Count } from './parts'
 
 const STAGES = [
@@ -33,7 +34,7 @@ export function Pipeline() {
   const cells = useRef<(HTMLDivElement | null)[]>([])
   const stats = useSampled((s) => s.stats, 300)
   const model = useSampled((s) => s.model, 500)
-  const live = useSampled((s) => {
+  const stageKey = useSampled((s) => {
     const c = [0, 0, 0, 0, 0, 0]
     for (const a of s.agents) {
       const k = STAGE_OF[a.state]
@@ -41,7 +42,7 @@ export function Pipeline() {
     }
     return c.join(',')
   }, 150)
-  const inStage = live.split(',').map(Number)
+  const inStage = stageKey.split(',').map(Number)
 
   useEffect(() => {
     const cv = canvas.current
@@ -138,32 +139,33 @@ export function Pipeline() {
     }
   }, [])
 
-  const values = [stats.frontier, inStage[1], inStage[2], inStage[3], stats.dupes, stats.pages, model.step]
-  const acceptRate = stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : 0
+  const live = useIsLive(300)
+  const values: (number | null)[] = live ? [stats.frontier, inStage[1], inStage[2], inStage[3], stats.dupes, stats.pages, model.step] : STAGES.map(() => null)
+  const acceptRate = live && stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : null
 
   return (
     <div className="pipe" ref={wrap}>
       <canvas ref={canvas} className="pipe-cv" aria-hidden="true" />
       {STAGES.map((s, i) => (
-        <div key={s.key} className={`pipe-cell ${i >= 1 && i <= 3 && values[i] > 0 ? 'busy' : ''}`} ref={(el) => { cells.current[i] = el }}>
+        <div key={s.key} className={`pipe-cell ${i >= 1 && i <= 3 && (values[i] ?? 0) > 0 ? 'busy' : ''}`} ref={(el) => { cells.current[i] = el }}>
           <div className="pipe-top">
             <span className="pipe-i num">{String(i).padStart(2, '0')}</span>
             <span className="pipe-l">{s.label}</span>
           </div>
           <div className="pipe-v">
-            <Count value={values[i]} compact={values[i] >= 100000} />
+            <Count value={values[i]} compact={(values[i] ?? 0) >= 100000} />
           </div>
           <div className="pipe-sub">
-            {i === 6 && model.loss ? `loss ${model.loss.toFixed(3)}` : i === 5 ? `${acceptRate.toFixed(0)}% accept` : s.sub}
+            {i === 6 && live && model.step > 0 ? `loss ${model.loss.toFixed(3)}` : i === 5 ? `${acceptRate === null ? DASH : acceptRate.toFixed(0)}% accept` : s.sub}
           </div>
           {i < STAGES.length - 1 && <span className="pipe-arrow" aria-hidden="true">▸</span>}
         </div>
       ))}
       <div className="pipe-reject">
         <span className="label">rejected</span>
-        <span className="num">{stats.rejected.toLocaleString('en-US')}</span>
+        <span className="num">{fmtInt(live ? stats.rejected : null)}</span>
         <span className="label">errors</span>
-        <span className="num">{stats.errors.toLocaleString('en-US')}</span>
+        <span className="num">{fmtInt(live ? stats.errors : null)}</span>
       </div>
     </div>
   )

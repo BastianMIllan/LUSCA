@@ -1,15 +1,20 @@
 // LUSCA desktop neuron — a headless CPU worker for the coordinator.
 //
-//   npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--wallet addr] [--jobs n] [--quiet]
+//   npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--keypair file | --auth token] [--jobs n] [--quiet]
 //
 // Flags take `--flag value` or `--flag=value`; a bare ws:// url is accepted as the server
 // too (`npx tsx scripts/neuron.ts ws://host:8787/ws`). Env: LUSCA_WS, or PORT → ws://127.0.0.1:$PORT/ws.
 //
 //   --server  coordinator websocket          (default ws://127.0.0.1:8787/ws)
 //   --label   name on the leaderboard        (default "<cpu model> · desktop")
-//   --wallet  Solana address INK goes to     (default: a stable per-machine device id)
+//   --auth    sign-in token from the Node page (verify in your browser wallet; env LUSCA_AUTH).
+//             Preferred: no key material on this machine.
+//   --keypair a dedicated payout-only keypair JSON (solana-keygen new -o lusca-payout.json), never
+//             a wallet that holds funds. Signs the one-line sign-in message locally (no transaction,
+//             no cost; the key never leaves this machine) and links INK to that wallet.
+//   --wallet  Solana address shown with this neuron; payouts need --keypair or --auth
 //   --jobs    exit after n verified jobs     (default: run until Ctrl-C)
-//   --device  override the device id used for the ledger
+//   --device  override the device id used for the ledger (16–64 chars; keep it secret)
 //   --quiet   only verdict failures and a summary every 25 jobs
 //
 // 1. Benchmarks one CPU thread with a JS matmul → median GFLOPS (the server derives the zone).
@@ -20,16 +25,22 @@
 //    reconnects on socket loss, and sends neuron.leave on Ctrl-C.
 //
 // Same verification as browser neurons: the coordinator re-checks random rows of every
-// result on its own CPU before any INK is issued. INK is testnet points, not money.
+// result on its own CPU before any INK is issued. INK is points for verified work; each payout
+// period the payout pool is split by INK and paid in SOL to verified wallets.
 
 import os from 'node:os'
-import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { WebSocket } from 'ws'
 import { ZONES, zoneFor } from '../shared/protocol.ts'
 import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, Zone } from '../shared/protocol.ts'
 import { bestMatchesCPU } from '../shared/vectorize.ts'
 import { b64ToF32 } from '../shared/b64.ts'
+import { base58Decode, base58Encode, isSolanaAddress } from '../shared/base58.ts'
+import type { AuthNonce, AuthSession } from '../shared/payouts.ts'
+import { privateKeyFromSeed, rawPublicKey, signEd25519 } from '../server/auth/ed25519.ts'
 
 // ─── args ────────────────────────────────────────────────────────────────────
 
@@ -37,6 +48,8 @@ interface Args {
   server: string
   label: string | null
   wallet: string | null
+  auth: string | null
+  keypair: string | null
   device: string | null
   jobs: number
   quiet: boolean
@@ -50,7 +63,17 @@ function defaultServer(): string {
 }
 
 function parseArgs(argv: string[]): Args {
-  const out: Args = { server: defaultServer(), label: null, wallet: null, device: null, jobs: 0, quiet: false, help: false }
+  const out: Args = {
+    server: defaultServer(),
+    label: null,
+    wallet: null,
+    auth: process.env.LUSCA_AUTH?.trim() || null,
+    keypair: null,
+    device: null,
+    jobs: 0,
+    quiet: false,
+    help: false,
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (!a.startsWith('-')) {
@@ -83,6 +106,13 @@ function parseArgs(argv: string[]): Args {
       case '-w':
         out.wallet = val().trim() || null
         break
+      case '--auth':
+        out.auth = val().trim() || null
+        break
+      case '--keypair':
+      case '-k':
+        out.keypair = val().trim() || null
+        break
       case '--device':
         out.device = val().trim() || null
         break
@@ -106,7 +136,9 @@ function parseArgs(argv: string[]): Args {
     }
   }
   if (!/^wss?:\/\//.test(out.server)) throw new Error(`--server must be a ws:// or wss:// url, got ${out.server}`)
-  if (out.device && !/^[A-Za-z0-9_-]{6,64}$/.test(out.device)) throw new Error('--device must be 6–64 chars of [A-Za-z0-9_-]')
+  if (out.device && !/^[A-Za-z0-9_-]{16,64}$/.test(out.device)) throw new Error('--device must be 16–64 chars of [A-Za-z0-9_-]')
+  if (out.wallet && !isSolanaAddress(out.wallet)) throw new Error('--wallet must be a Solana address (base58, 32 bytes)')
+  if (out.auth && !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(out.auth)) throw new Error('--auth must be a token from /api/auth/verify')
   return out
 }
 
@@ -209,8 +241,28 @@ function cpuModel(): string {
   return m.replace(/\(R\)|\(TM\)|CPU|Processor|@.*$/gi, '').replace(/\d+-Core/i, '').replace(/\s+/g, ' ').trim() || 'cpu'
 }
 
-/** Stable, anonymous per-machine id (nothing is written to disk) so wallet-less INK stays with this device. */
+/**
+ * Stable, anonymous per-machine id so wallet-less INK stays with this device: 80 random bits kept in
+ * ~/.lusca/device-id (mode 0600). Hostname/user-derived ids are guessable, so they are only the
+ * fallback when that file cannot be written.
+ */
 function deviceId(): string {
+  const dir = path.join(os.homedir(), '.lusca')
+  const file = path.join(dir, 'device-id')
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim()
+    if (/^cpu-[0-9a-f]{20}$/.test(saved)) return saved
+  } catch {
+    /* first run */
+  }
+  try {
+    const id = 'cpu-' + randomBytes(10).toString('hex')
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(file, `${id}\n`, { mode: 0o600 })
+    return id
+  } catch {
+    /* read-only home: fall back to a derived id */
+  }
   let user = ''
   try {
     user = os.userInfo().username
@@ -220,6 +272,116 @@ function deviceId(): string {
   return 'cpu-' + createHash('sha256').update(`lusca-desktop|${os.hostname()}|${user}|${os.platform()}|${os.arch()}`).digest('hex').slice(0, 20)
 }
 
+// ─── wallet sign-in ──────────────────────────────────────────────────────────
+
+/** ws(s)://host[:port]/ws → http(s)://host[:port] */
+function httpBase(server: string): URL {
+  const u = new URL(server)
+  u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:'
+  u.pathname = '/'
+  u.search = ''
+  u.hash = ''
+  return u
+}
+
+/**
+ * Read a Solana keypair file: a JSON array of 64 bytes (solana-keygen) or base58 text of the
+ * 64-byte secret key (Phantom export). Returns the 32-byte seed and the derived address; checks the
+ * stored public half matches the seed. The file is only read locally.
+ */
+function readKeypair(file: string): { seed: Uint8Array; address: string } {
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8').trim()
+  } catch (e) {
+    throw new Error(`cannot read --keypair file: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`)
+  }
+  let bytes: Uint8Array | null = null
+  if (text.startsWith('[')) {
+    let arr: unknown
+    try {
+      arr = JSON.parse(text)
+    } catch {
+      throw new Error('--keypair file is not valid JSON')
+    }
+    if (Array.isArray(arr) && arr.every((x) => Number.isInteger(x) && x >= 0 && x <= 255)) bytes = Uint8Array.from(arr as number[])
+  } else {
+    bytes = base58Decode(text)
+  }
+  text = ''
+  if (!bytes || bytes.length !== 64) throw new Error('--keypair must hold a 64-byte Solana secret key (JSON byte array or base58)')
+  const seed = bytes.slice(0, 32)
+  const pub = rawPublicKey(privateKeyFromSeed(seed))
+  const stored = bytes.slice(32)
+  bytes.fill(0)
+  if (!Buffer.from(pub).equals(Buffer.from(stored))) {
+    seed.fill(0)
+    throw new Error('--keypair is inconsistent: its public half does not match the secret seed')
+  }
+  return { seed, address: base58Encode(pub) }
+}
+
+const SIGN_IN_TIMEOUT_MS = 15_000
+
+async function postJson<T>(url: URL, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
+  })
+  return readJson<T>(res)
+}
+
+async function readJson<T>(res: Response): Promise<T> {
+  let data: unknown = null
+  try {
+    data = await res.json()
+  } catch {
+    /* non-JSON error page */
+  }
+  if (!res.ok) {
+    const err = data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string' ? (data as { error: string }).error : `HTTP ${res.status}`
+    throw new Error(err)
+  }
+  return data as T
+}
+
+/**
+ * nonce → check the message is the plain-text LUSCA sign-in for this server and wallet → sign
+ * locally → verify. Only the signature leaves this machine.
+ */
+async function signIn(server: string, kp: { seed: Uint8Array; address: string }): Promise<AuthSession> {
+  const base = httpBase(server)
+  const nonceUrl = new URL('/api/auth/nonce', base)
+  nonceUrl.searchParams.set('wallet', kp.address)
+  const n = await readJson<AuthNonce>(await fetch(nonceUrl, { signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS) }))
+  if (!n || typeof n.message !== 'string' || typeof n.nonce !== 'string') throw new Error('unexpected reply from /api/auth/nonce')
+  const lines = n.message.split('\n')
+  const host = base.host.toLowerCase()
+  const expected =
+    lines.length === 8 &&
+    lines[0] === `${host} wants you to sign in with your Solana account:` &&
+    lines[1] === kp.address &&
+    lines[2] === '' &&
+    lines[3] === 'Link this wallet to LUSCA to receive SOL payouts for verified GPU work.' &&
+    lines[4] === 'This is not a transaction and costs nothing.' &&
+    lines[5] === '' &&
+    lines[6] === `Nonce: ${n.nonce}` &&
+    /^Issued At: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(lines[7])
+  if (!expected) {
+    const named = /^(.*) wants you to sign in/.exec(lines[0] ?? '')?.[1]
+    throw new Error(
+      named && named !== host
+        ? `the server asked to sign a message for "${named}", not ${host} — connect with --server set to that host`
+        : 'the server sent an unexpected sign-in message; nothing was signed',
+    )
+  }
+  const key = privateKeyFromSeed(kp.seed)
+  const sig = signEd25519(new TextEncoder().encode(n.message), key)
+  return postJson<AuthSession>(new URL('/api/auth/verify', base), { wallet: kp.address, nonce: n.nonce, signature: base58Encode(sig) })
+}
+
 // ─── neuron ──────────────────────────────────────────────────────────────────
 
 function usage(): string {
@@ -227,14 +389,20 @@ function usage(): string {
     '',
     `  ${bold('LUSCA desktop neuron')}`,
     '',
-    '  npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--wallet addr] [--jobs n] [--quiet]',
+    '  npx tsx scripts/neuron.ts [--server ws://127.0.0.1:8787/ws] [--label name] [--keypair file | --auth token] [--jobs n] [--quiet]',
     '',
-    '  --server  coordinator websocket          (env LUSCA_WS, default ws://127.0.0.1:8787/ws)',
-    '  --label   name on the leaderboard        (default: cpu model)',
-    '  --wallet  Solana address INK goes to     (default: tracked to this machine)',
-    '  --jobs    exit after n verified jobs     (default: 0 = run until Ctrl-C)',
-    '  --device  override the ledger device id  (6–64 chars of A-Z a-z 0-9 _ -)',
-    '  --quiet   only failures + a summary every 25 verified jobs',
+    '  --server   coordinator websocket          (env LUSCA_WS, default ws://127.0.0.1:8787/ws)',
+    '  --label    name on the leaderboard        (default: cpu model)',
+    '  --auth     sign-in token from the Node page (env LUSCA_AUTH; preferred: no key on this machine)',
+    '  --keypair  dedicated payout-only keypair JSON (never a wallet that holds funds); signs one',
+    '             plain-text sign-in message locally, no transaction, no cost, the key is never sent',
+    '  --wallet   Solana address to display      (payouts need --keypair or --auth)',
+    '  --jobs     exit after n verified jobs     (default: 0 = run until Ctrl-C)',
+    '  --device   override the ledger device id  (16–64 chars of A-Z a-z 0-9 _ -; keep it private)',
+    '  --quiet    only failures + a summary every 25 verified jobs',
+    '',
+    '  INK is earned without a wallet (kept on this device). Each payout period the payout pool',
+    '  is split by INK and paid in SOL to verified wallets.',
     '',
   ].join('\n')
 }
@@ -270,7 +438,41 @@ async function main() {
   )
   process.stdout.write(`  ${dim('server ')} ${args.server}\n`)
   process.stdout.write(`  ${dim('label  ')} ${label}\n`)
-  process.stdout.write(`  ${dim('ink to ')} ${args.wallet ? shortAddr(args.wallet) : `this device ${dim(`(${dev})`)}`}\n`)
+
+  // Wallet sign-in: --keypair signs the nonce message locally; --auth reuses a token.
+  let authToken: string | null = args.auth
+  let wallet: string | null = args.wallet
+  if (args.keypair) {
+    let kp: { seed: Uint8Array; address: string }
+    try {
+      kp = readKeypair(args.keypair)
+    } catch (e) {
+      process.stderr.write(`${red('error')} ${(e as Error).message}\n`)
+      process.exit(2)
+    }
+    if (wallet && wallet !== kp.address) {
+      kp.seed.fill(0)
+      process.stderr.write(`${red('error')} --wallet ${shortAddr(wallet)} does not match the --keypair address ${shortAddr(kp.address)}\n`)
+      process.exit(2)
+    }
+    wallet = kp.address
+    process.stdout.write(`  ${dim('wallet ')} ${kp.address} ${dim('· signing in (plain-text message, no transaction)…')}\n`)
+    try {
+      const s = await signIn(args.server, kp)
+      if (s.wallet !== kp.address || typeof s.token !== 'string') throw new Error('the server returned a token for another wallet')
+      authToken = s.token
+      process.stdout.write(`  ${dim('wallet ')} ${bone('verified')} ${dim(`· sign-in valid until ${new Date(s.expiresAt).toISOString().slice(0, 10)}`)}\n`)
+    } catch (e) {
+      const err = e as Error
+      const why = err.name === 'TimeoutError' ? 'timed out' : err.message
+      process.stdout.write(`  ${hot('▲')} wallet sign-in failed: ${why}\n  ${dim('         INK stays on this device until a wallet is verified')}\n`)
+    } finally {
+      kp.seed.fill(0)
+    }
+  }
+  process.stdout.write(
+    `  ${dim('ink to ')} ${authToken ? `${wallet ? shortAddr(wallet) : 'signed-in wallet'} ${dim('(pending server check)')}` : `this device ${dim(`(${dev})`)}`}\n`,
+  )
   process.stdout.write(`  ${dim('─'.repeat(44))}\n\n`)
 
   // session state
@@ -291,6 +493,7 @@ async function main() {
   let reconnectTimer: NodeJS.Timeout | null = null
   let reRegisterTimer: NodeJS.Timeout | null = null
   let lastNeuronsLog = 0
+  let lastAuth: 'verified' | 'invalid' | 'none' | null = null
   const mine = new Set<string>() // job ids we answered (attribution across re-registers)
 
   const send = (msg: ClientMsg): boolean => {
@@ -320,7 +523,8 @@ async function main() {
       zone, // advisory: the coordinator re-derives the zone from gflops
       gflops: Math.round(bench.gflops * 100) / 100,
       kind: 'desktop',
-      wallet: args.wallet,
+      wallet,
+      auth: authToken,
       adapter: {
         backend: 'cpu-js',
         vendor: model.slice(0, 64),
@@ -484,6 +688,13 @@ async function main() {
             errStreak = 0
             warmupLogged = false
             if (first) good(`registered neuron ${bone(shortId(n.id))} · ${hot(n.zone)} · ${fmtG(n.gflops)} GFLOPS · ${n.kind}${n.wallet ? ` · ${shortAddr(n.wallet)}` : ''}`)
+            const auth = msg.auth ?? 'none'
+            if (auth !== lastAuth) {
+              lastAuth = auth
+              if (auth === 'verified') good(`INK linked to verified wallet ${bone(n.wallet ? shortAddr(n.wallet) : wallet ? shortAddr(wallet) : '')} · eligible for SOL payouts`)
+              else if (auth === 'invalid') warn('sign-in token rejected (expired or issued by another server) — INK stays on this device; run with --keypair to sign in again')
+              else info(dim('INK stays on this device — verify a wallet with --keypair to receive SOL payouts'))
+            }
             requestJob(0)
             return
           }
@@ -507,7 +718,7 @@ async function main() {
             return
           }
           default:
-            return // crawl firehose (agents, pages, traces…) — not ours
+            return // ingest firehose (agents, pages, traces, payouts…) — not ours
         }
       } catch (e) {
         warn(`message handler failed: ${(e as Error)?.message ?? e}`)

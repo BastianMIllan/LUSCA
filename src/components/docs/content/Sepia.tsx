@@ -2,17 +2,38 @@ import { Link } from 'react-router-dom'
 import { ZONES } from '@shared/protocol'
 import { fmtInt } from '@/lib/format'
 import { useSampled } from '@/lib/hooks'
+import { CONN_TEXT } from '@/lib/store'
 import { HUB, MODEL } from '../facts'
 import { C, Callout, Formula, H3, Src, Table } from '../ui'
 
 function LiveModel() {
   const m = useSampled((s) => s.model, 1000)
   const conn = useSampled((s) => s.conn, 1000)
-  const src = conn === 'live' ? 'live server' : conn === 'replay' ? 'recorded session' : conn === 'connecting' ? 'linking…' : 'SIM feed — not a measurement'
+  const live = conn === 'live'
+  if (!live) {
+    return (
+      <div className="dlive mono" aria-live="off">
+        <span className="led" />
+        <span className="dlive-k">{CONN_TEXT[conn]}</span>
+        <span>
+          params <b>—</b>
+        </span>
+        <span>
+          step <b>—</b>
+        </span>
+        <span>
+          loss <b>—</b>
+        </span>
+        <span>
+          val <b>—</b>
+        </span>
+      </div>
+    )
+  }
   return (
     <div className="dlive mono" aria-live="off">
-      <span className={`led ${conn === 'live' ? 'on pulse' : conn === 'replay' ? 'white' : ''}`} />
-      <span className="dlive-k">reported by {src}</span>
+      <span className="led on pulse" />
+      <span className="dlive-k">reported by live server</span>
       <span>
         params <b>{m.params ? fmtInt(m.params) : '—'}</b>
       </span>
@@ -37,7 +58,7 @@ export function Sepia() {
     <>
       <p className="dlead">
         SEPIA-0 is a character-level multilayer perceptron — the Bengio et al. (2003) neural language model, in the shape Karpathy’s makemore teaches.
-        It trains continuously, in public, on exactly the text the arms accept. It is small on purpose: it runs on one CPU core next to the crawler and
+        It trains continuously, in public, on exactly the text the arms accept. It is small on purpose: it runs on one CPU core next to the agents and
         its loss curve moves within minutes.
       </p>
       <LiveModel />

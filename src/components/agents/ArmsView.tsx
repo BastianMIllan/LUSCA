@@ -5,12 +5,14 @@ import type { AgentInfo } from '@shared/protocol'
 import { ROMAN, SECTORS } from '@shared/sectors'
 import { Stat, stateTone } from '@/components/obs/parts'
 import { Kicker, NextStep, OnThisPage, Terms } from '@/components/docs/pagekit'
+import { ConnBadge, ConnNote } from '@/components/ui/conn'
 import { useSampled } from '@/lib/hooks'
-import { fmtCompact, fmtInt } from '@/lib/format'
+import { CONN_TEXT } from '@/lib/store'
+import { DASH, fmtCompact, fmtInt } from '@/lib/format'
 import { AgentTable } from './AgentTable'
 import { DEFAULT_DIR, SORT_LABEL, sortAgents, type SortKey, type SortSpec } from './sort'
 import { SpawnPanel } from './SpawnPanel'
-import { WORKING, byCode, connShort, seenByAgent, useSettledConn, withSeen } from './util'
+import { WORKING, byCode } from './util'
 
 type Origin = 'all' | 'genesis' | 'spawned'
 
@@ -24,7 +26,7 @@ function parseArm(v: string | null): number | null {
   return Number.isInteger(n) && n >= 0 && n < 8 ? n : null
 }
 
-function ArmCell({ sector, agents, pages, on, onPick }: { sector: number | null; agents: AgentInfo[]; pages: number; on: boolean; onPick: () => void }) {
+function ArmCell({ sector, agents, pages, on, onPick, live }: { sector: number | null; agents: AgentInfo[]; pages: number | null; on: boolean; onPick: () => void; live: boolean }) {
   const sec = sector === null ? null : SECTORS[sector]
   const working = agents.filter((a) => WORKING.has(a.state)).length
   const list = sector === null ? agents : agents.slice().sort(byCode)
@@ -32,11 +34,11 @@ function ArmCell({ sector, agents, pages, on, onPick }: { sector: number | null;
     <button type="button" className={`ag-arm ${on ? 'on' : ''} ${sector === null ? 'ag-arm-all' : ''}`} aria-pressed={on} onClick={onPick}>
       <span className="ag-arm-top">
         <span className="ag-arm-r">{sec ? sec.roman : 'ALL'}</span>
-        <span className="ag-arm-c num">{String(agents.length).padStart(2, '0')}</span>
+        <span className="ag-arm-c num">{live ? String(agents.length).padStart(2, '0') : DASH}</span>
       </span>
       <span className="ag-arm-n">{sec ? sec.name : '8 arms'}</span>
       <span className="ag-arm-m num">
-        {working} on · {fmtCompact(pages)} pg
+        {live ? working : DASH} on · {fmtCompact(pages)} pg
       </span>
       <span className="ag-arm-bar" aria-hidden="true">
         {sector === null
@@ -52,15 +54,12 @@ function ArmCell({ sector, agents, pages, on, onPick }: { sector: number | null;
 
 export function ArmsView() {
   const [params, setParams] = useSearchParams()
-  const rawAgents = useSampled((s) => s.agents, 250)
+  const agents = useSampled((s) => s.agents, 250)
   const stats = useSampled((s) => s.stats, 500)
   const sectors = useSampled((s) => s.sectors, 1000)
-  const rawConn = useSampled((s) => s.conn, 400)
-  const conn = useSettledConn()
+  const conn = useSampled((s) => s.conn, 400)
+  const live = conn === 'live'
   const pages = useSampled((s) => s.pages, 1000)
-  const rejects = useSampled((s) => s.rejects, 1000)
-  const seen = useMemo(() => seenByAgent(pages, rejects), [pages, rejects])
-  const agents = useMemo(() => rawAgents.map((a) => withSeen(a, seen.get(a.id))), [rawAgents, seen])
 
   const arm = parseArm(params.get('arm'))
   const [q, setQ] = useState(() => params.get('q') ?? '')
@@ -132,20 +131,19 @@ export function ArmsView() {
   const active = agents.filter((a) => WORKING.has(a.state)).length
   const tasting = agents.filter((a) => a.state === 'taste').length
   const spawnedN = agents.filter((a) => a.origin === 'spawned').length
-  const accept = stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : 0
-  const loading = agents.length === 0 && rawConn === 'connecting'
+  const accept = live && stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : null
+  const v = (n: number) => (live ? n : null)
 
   return (
     <div className="ag">
       <header className="ag-head">
         <div className="ag-title grid-bg">
           <Kicker n="04" name="Agents" className="ag-idx">
-            <span className="ag-conn">
-              <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} /> {connShort(conn)}
-            </span>
+            <ConnBadge className="ag-conn" />
           </Kicker>
           <h1 className="display">The Arms</h1>
-          <p className="ag-lede">Every automated reader in the swarm, what it’s doing right now, and how to add your own.</p>
+          <p className="ag-lede">Every agent in the data pipeline, what it is doing right now, and how to add your own.</p>
+          <ConnNote />
           <OnThisPage
             links={[
               { id: 'all-agents', label: 'All agents' },
@@ -154,11 +152,11 @@ export function ArmsView() {
           />
         </div>
         <div className="ag-stats">
-          <Stat label="agents" value={agents.length} sub={`${agents.length - spawnedN} built-in · ${spawnedN} spawned`} />
-          <Stat label="working now" value={active} hot sub={`${tasting} scoring a page`} />
-          <Stat label="pages kept" value={stats.pages} sub={`${fmtInt(stats.pagesPerMin)} / min`} />
-          <Stat label="kept rate" value={accept} suffix="%" sub={`${fmtInt(stats.rejected)} dropped`} />
-          <Stat label="websites" value={stats.domains} sub={`${fmtCompact(stats.frontier)} links queued`} />
+          <Stat label="agents" value={v(agents.length)} sub={live ? `${agents.length - spawnedN} built-in · ${spawnedN} spawned` : `${DASH} built-in · ${DASH} spawned`} />
+          <Stat label="working now" value={v(active)} hot sub={`${live ? tasting : DASH} scoring a page`} />
+          <Stat label="pages kept" value={v(stats.pages)} sub={`${fmtInt(v(stats.pagesPerMin))} / min`} />
+          <Stat label="kept rate" value={accept} suffix="%" sub={`${fmtInt(v(stats.rejected))} dropped`} />
+          <Stat label="websites" value={v(stats.domains)} sub={`${fmtCompact(v(stats.frontier))} links queued`} />
         </div>
       </header>
 
@@ -171,20 +169,21 @@ export function ArmsView() {
               <span className="hot">A</span>&nbsp;&nbsp;<b>All agents</b>
             </span>
             <span className="num">
-              {shown.length}/{agents.length} · by {SORT_LABEL[sort.key]} {sort.dir === 1 ? '↑' : '↓'}
+              {live ? `${shown.length}/${agents.length}` : `${DASH}/${DASH}`} · by {SORT_LABEL[sort.key]} {sort.dir === 1 ? '↑' : '↓'}
             </span>
           </div>
           <p className="ag-hint">Filter by arm or search. Click any agent to see every step it took.</p>
           <nav className="ag-strip" aria-label="Filter agents by arm">
-            <ArmCell sector={null} agents={agents} pages={stats.pages} on={arm === null} onPick={() => setArm(null)} />
+            <ArmCell sector={null} agents={agents} pages={v(stats.pages)} on={arm === null} onPick={() => setArm(null)} live={live} />
             {SECTORS.map((s) => (
               <ArmCell
                 key={s.id}
                 sector={s.id}
                 agents={agents.filter((a) => a.sector === s.id)}
-                pages={sectors.find((x) => x.id === s.id)?.pages ?? 0}
+                pages={sectors.find((x) => x.id === s.id)?.pages ?? null}
                 on={arm === s.id}
                 onPick={() => setArm(arm === s.id ? null : s.id)}
+                live={live}
               />
             ))}
           </nav>
@@ -240,7 +239,7 @@ export function ArmsView() {
               sort={sort}
               onSort={onSort}
               freshId={freshId}
-              empty={loading ? 'connecting — waiting for the first agents…' : agents.length === 0 ? 'no agents reported yet' : 'no agent matches — clear the filter or search'}
+              empty={!live ? CONN_TEXT[conn] : agents.length === 0 ? 'no agents reported yet' : 'no agent matches — clear the filter or search'}
             />
           </div>
         </section>
@@ -250,14 +249,14 @@ export function ArmsView() {
             <span id="ag-spawn-h">
               <span className="hot">B</span>&nbsp;&nbsp;<b>Add an agent</b>
             </span>
-            <span className="hot">free on testnet</span>
+            <span className="hot">free · earns no INK</span>
           </div>
           <SpawnPanel sector={spawnSector} onSector={setSpawnSector} onSpawned={(a) => setFreshId(a.id)} />
         </aside>
       </div>
 
       <NextStep
-        text="Agents read the web; connected GPUs check their work. Plug yours in from this browser tab to earn INK — no install, no account."
+        text="Agents fetch the web; connected GPUs check their work. Plug yours in from this browser tab to earn INK — no install, no account, no wallet needed to start."
         secondary={{ to: '/earn', label: 'How rewards work' }}
       />
     </div>

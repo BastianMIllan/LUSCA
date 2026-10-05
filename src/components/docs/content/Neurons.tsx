@@ -24,7 +24,7 @@ const STEPS: [string, string, string][] = [
   [
     'register',
     'neuron.register',
-    'label, zone, gflops, kind, wallet (optional), adapter info including an anonymous persistent device id. The coordinator clamps gflops to 1–200,000, recomputes the zone itself and ignores the client’s claim, then answers neuron.ok.',
+    'label, zone, gflops, kind, wallet and auth (optional; INK goes to the wallet only with a valid session token), adapter info including an anonymous persistent device id. The coordinator clamps gflops to 1–200,000, recomputes the zone itself and ignores the client’s claim, then answers neuron.ok.',
   ],
   [
     'work',
@@ -141,8 +141,8 @@ export function Neurons() {
       />
       <p>
         One INK per 100 MFLOP of verified work, plus 15% per zone below EPI. A failed job earns 0. A BATHY job at full size: 2 · 64 · 2048 · 256 ={' '}
-        {fmtInt(zoneJob('BATHY').flops)} FLOPs → 0.671 · 1.30 = <b>{zoneJob('BATHY').ink.toFixed(2)} INK</b>. Balances are kept per wallet if one was
-        given, otherwise per anonymous device id, otherwise per label.
+        {fmtInt(zoneJob('BATHY').flops)} FLOPs → 0.671 · 1.30 = <b>{zoneJob('BATHY').ink.toFixed(2)} INK</b>. Balances are kept per verified wallet (valid session
+        token, <Link to="/docs/economics">10.3</Link>), otherwise per anonymous device id, otherwise per label.
       </p>
 
       <H3 id="neurons-failure" n="8.5">
@@ -187,15 +187,14 @@ export function Neurons() {
       <p>
         One job is outstanding per neuron, at least {NEURON.minJobGapMs} ms apart. While the corpus has fewer than 2 vectors the coordinator answers{' '}
         <C>corpus warming up</C> and keeps the request queued. In the browser, three failed GPU self-checks switch the neuron to its CPU backend, the loop
-        pauses while the tab is hidden, and without a server the neuron runs LOCAL jobs on real crawled text with an <i>unverified</i> INK estimate that is
-        displayed but never sent anywhere.
+        pauses while the tab is hidden, and without a server the neuron does no work and shows no INK.
       </p>
 
       <H3 id="neurons-use" n="8.6">
         What the results are for
       </H3>
       <p>
-        Verified rows with cosine ≥ {NEURON.dupThreshold} become near-duplicate flags on the crawler (<Link to="/docs/dedupe">06.3</Link>).
+        Verified rows with cosine ≥ {NEURON.dupThreshold} become near-duplicate flags in the ingest pipeline (<Link to="/docs/dedupe">06.3</Link>).
         Before marking, the coordinator recomputes the cosine of each candidate pair on the CPU — one 256-dim dot product — so a neuron that passed the
         spot-check still cannot fabricate duplicates on rows that were not checked.
       </p>
@@ -240,7 +239,7 @@ export function Neurons() {
             <td>Every reported pair is re-scored on the CPU before it is marked.</td>
           </tr>
           <tr>
-            <td className="strong">replaying old results</td>
+            <td className="strong">resubmitting old results</td>
             <td>
               <span className="tag hot">prevented</span>
             </td>
@@ -261,7 +260,10 @@ export function Neurons() {
             <td>
               <span className="tag">open</span>
             </td>
-            <td>Wallet and device id are unverified strings. Anyone can register many neurons or attribute INK to any address.</td>
+            <td>
+              A wallet must prove control with a signed message before it is credited, but device ids are unverified and one person can run many
+              neurons or wallets. Payouts are split by INK, so extra identities earn nothing extra for the same work.
+            </td>
           </tr>
           <tr>
             <td className="strong">evading the cooldown</td>

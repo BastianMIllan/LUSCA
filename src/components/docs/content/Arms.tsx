@@ -10,8 +10,8 @@ export function Arms() {
   return (
     <>
       <p className="dlead">
-        The crawl is split into eight arms. An arm is a sector of the crypto web with its own seed pages, its own host rules and a relevance prior that
-        tilts the taste score for its seed hosts. {seedCount} seed pages in total; all of them are server-rendered pages that a non-JavaScript crawler can
+        Ingest is split into eight arms. An arm is a sector of the crypto web with its own seed pages, its own host rules and a relevance prior that
+        tilts the taste score for its seed hosts. {seedCount} seed pages in total; all of them are server-rendered pages that an agent without JavaScript can
         read.
       </p>
 

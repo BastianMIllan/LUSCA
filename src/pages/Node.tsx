@@ -16,7 +16,7 @@ import { NetworkPanel } from '@/components/node/NetworkPanel'
 import { ZonesTable } from '@/components/node/ZonesTable'
 import { SecHead } from '@/components/node/Stage'
 import type { StageState } from '@/components/node/Stage'
-import { usePhase } from '@/components/node/flow'
+import { UNREACHABLE_TEXT, serverState, usePhase } from '@/components/node/flow'
 import { scrollToId } from '@/components/node/util'
 import '@/components/obs/parts.css'
 import './node.css'
@@ -41,14 +41,14 @@ const TOC: [string, string][] = [
 const TERMS: [string, string][] = [
   ['Neuron', 'a GPU connected to LUSCA (yours, through this browser tab or the desktop app).'],
   ['Tier', 'your GPU’s class (EPI, MESO, BATHY, ABYSSO, HADAL), set by a 10-second benchmark. Deeper tier = bigger jobs + a bigger INK bonus.'],
-  ['INK', 'points for work the network has checked. Testnet: not money, not a token.'],
+  ['INK', 'points for verified GPU work. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets.'],
 ]
 
 function connText(conn: string): string {
-  if (conn === 'live') return 'server live · INK is verified'
-  if (conn === 'replay') return 'server offline · INK is a local estimate'
-  if (conn === 'offline') return 'server offline · INK is a local estimate'
-  return 'connecting to the server…'
+  const srv = serverState(conn)
+  if (srv === 'live') return 'server live · INK is verified'
+  if (srv === 'connecting') return 'connecting to the LUSCA server…'
+  return UNREACHABLE_TEXT
 }
 
 export default function Node() {
@@ -97,7 +97,10 @@ export default function Node() {
                 <span>Plug in.</span>
                 <span>Earn INK.</span>
               </h1>
-              <p className="nd-lede-hero">Your GPU checks the data LUSCA collects. Every job the network verifies earns you INK.</p>
+              <p className="nd-lede-hero">
+                Your GPU runs near-duplicate checks on the corpus LUSCA ingests. Every job the server verifies earns INK, and each payout period the payout pool
+                is split by INK and paid in SOL to verified wallets.
+              </p>
               <div className="nd-actions nd-cta">
                 <StartButton />
                 <a className="btn lg" href="#details" onClick={jump('detect')}>
@@ -109,7 +112,7 @@ export default function Node() {
                   <b>No install</b> · runs in this tab
                 </li>
                 <li>
-                  <b>No account</b> · wallet optional
+                  <b>No account</b> · a wallet is only needed to receive SOL
                 </li>
                 <li>
                   <b>Stop any time</b> · pauses when you leave the tab

@@ -2,7 +2,7 @@ import { memo } from 'react'
 import type { AgentInfo } from '@shared/protocol'
 import { SECTORS } from '@shared/sectors'
 import { useSampled } from '@/lib/hooks'
-import { fmtInt } from '@/lib/format'
+import { DASH, fmtInt } from '@/lib/format'
 import { StateDot, STATE_LABEL, stateTone } from './parts'
 
 const Row = memo(function Row({ a, selected, onSelect }: { a: AgentInfo; selected: boolean; onSelect: (id: number) => void }) {
@@ -34,7 +34,7 @@ export function Roster({ selected, onSelect }: { selected: number | null; onSele
               <span className={`r-roman ${busy ? 'hot' : ''}`}>{sec.roman}</span>
               <span className="r-arm-name">{sec.name}</span>
               <span className="r-arm-meta num">
-                {fmtInt(info?.pages ?? 0)} <span className="dimmer">pg</span>
+                {info ? fmtInt(info.pages) : DASH} <span className="dimmer">pg</span>
               </span>
               <span className="r-arm-bar" aria-hidden="true">
                 {list.map((a) => (

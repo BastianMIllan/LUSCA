@@ -13,9 +13,8 @@ const DEPTH_TICKS = [0, 100, 200, 300, 500]
 
 const FEED: Record<ConnState, string> = {
   live: 'live server',
-  replay: 'replay · recorded crawl',
-  offline: 'synthetic demo feed',
-  connecting: 'linking',
+  unreachable: 'Can’t reach the LUSCA server — reconnecting…',
+  connecting: 'connecting',
 }
 
 /** Last three letters typed anywhere on the page; fires when they spell the secret. */
@@ -84,7 +83,7 @@ export default function NotFound() {
     document.title = 'Not found — LUSCA'
   }, [])
 
-  const linked = conn !== 'connecting'
+  const linked = conn === 'live'
   const cells = Array.from({ length: SECRET.length }, (_, i) => keys[i] ?? '')
 
   return (
@@ -107,7 +106,7 @@ export default function NotFound() {
                 <b className="num">{stats.agentsActive}</b>/{stats.agentsTotal} arms searching · <b>0</b> contact
               </>
             ) : (
-              'linking to the arms'
+              conn === 'unreachable' ? 'server unreachable' : 'connecting…'
             )}
           </span>
         </span>
@@ -198,7 +197,7 @@ export default function NotFound() {
             <div className="kv">
               <dt>last swallowed</dt>
               <dd className="nf-last">
-                {last ? (
+                {linked && last ? (
                   <>
                     <a href={last.url} target="_blank" rel="noreferrer noopener">
                       {shortUrl(last.url, 44)}
@@ -206,7 +205,7 @@ export default function NotFound() {
                     <span className="dim"> · {fmtAgo(last.ts, now)}</span>
                   </>
                 ) : (
-                  <span className="dim">waiting for the first page</span>
+                  <span className="dim">{linked ? 'waiting for the first page' : '—'}</span>
                 )}
               </dd>
             </div>

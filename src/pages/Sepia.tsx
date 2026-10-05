@@ -7,7 +7,7 @@ import { Architecture } from '@/components/sepia/Architecture'
 import { Roadmap } from '@/components/sepia/Roadmap'
 import { HP, LN_VOCAB, MIN_CORPUS, fmtSci, lrAt } from '@/components/sepia/model'
 import { useLossHistory } from '@/components/sepia/history'
-import { useSampled, useTween } from '@/lib/hooks'
+import { useSampled } from '@/lib/hooks'
 import { fmtCompact, fmtInt } from '@/lib/format'
 import { Kicker, NextStep, OnThisPage, Terms } from '@/components/docs/pagekit'
 import '@/components/obs/parts.css'
@@ -28,18 +28,17 @@ export default function Sepia() {
     for (let i = loss.length - 1; i >= 0; i--) if (loss[i].val !== null) return loss[i].val
     return model.val
   }, [loss, model.val])
-  const trained = model.step > 0 && model.loss > 0
+  const live = conn === 'live'
+  const trained = live && model.step > 0 && model.loss > 0
   const ppl = trained ? Math.exp(model.loss) : null
   const params = model.params
 
   const mode =
     conn === 'live'
       ? { tag: 'LIVE', text: model.step > 0 ? 'training right now on the coordinator' : 'online · waiting for corpus', led: 'on pulse' }
-      : conn === 'replay'
-        ? { tag: 'REPLAY', text: 'a recorded real run · generation offline', led: 'white pulse' }
-        : conn === 'offline'
-          ? { tag: 'SIM', text: 'synthetic loss feed · no model attached', led: 'white' }
-          : { tag: 'LINKING', text: 'reaching the coordinator', led: 'white pulse' }
+      : conn === 'unreachable'
+        ? { tag: 'OFFLINE', text: 'Can’t reach the LUSCA server — reconnecting…', led: '' }
+        : { tag: 'CONNECTING', text: 'reaching the coordinator', led: 'white pulse' }
 
   return (
     <div className="sp">
@@ -73,29 +72,31 @@ export default function Sepia() {
           <aside className="sp-hero-r" aria-label="how unsure SEPIA is right now">
             <div className="label">uncertainty · perplexity</div>
             <div className="sp-ppl">
-              <span className="sp-ppl-v num">{ppl ? ppl.toFixed(1) : '96'}</span>
+              <span className="sp-ppl-v num">{ppl ? ppl.toFixed(1) : live ? '96' : '—'}</span>
               <span className="sp-ppl-of num">/ 96</span>
             </div>
             <p className="sp-ppl-t">
-              {ppl ? (
+              {!live ? (
+                <>No data until the server is reachable.</>
+              ) : ppl ? (
                 <>
-                  before each character it is torn between about <b>{Math.max(1, Math.round(ppl))}</b> of its 96 symbols. a blindfolded guess would be torn between all 96. it is small, it babbles, and it is getting less unsure.
+                  Effective number of candidate symbols per character: about <b>{Math.max(1, Math.round(ppl))}</b> of 96. A uniform guess scores 96.
                 </>
               ) : (
-                <>untrained, it is torn between all 96 symbols — every character is a blindfolded guess. training starts once the arms bring back {fmtInt(MIN_CORPUS)} characters.</>
+                <>Untrained: perplexity equals the vocabulary size (96). Training starts once the agents have ingested {fmtInt(MIN_CORPUS)} characters.</>
               )}
             </p>
           </aside>
         </div>
 
         <div className="sp-tiles">
-          <Tile label="training step" value={model.step} fmt={(v) => fmtInt(v)} sub={`lr ${fmtSci(lrAt(model.step))}`} />
+          <Tile label="training step" value={live ? model.step : null} fmt={(v) => fmtInt(v)} sub={`lr ${fmtSci(lrAt(model.step))}`} />
           <Tile label="train loss" value={trained ? model.loss : null} fmt={(v) => v.toFixed(3)} sub={trained ? `${(model.loss / Math.LN2).toFixed(2)} bits/char` : `random = ${LN_VOCAB.toFixed(3)}`} hot />
-          <Tile label="validation loss" value={lastVal ?? null} fmt={(v) => v.toFixed(3)} sub={lastVal != null && trained ? `gap ${lastVal - model.loss >= 0 ? '+' : '−'}${Math.abs(lastVal - model.loss).toFixed(3)}` : `every ${HP.valEvery} steps`} />
-          <Tile label="parameters" value={params || null} fmt={(v) => fmtInt(v)} sub={params ? `${fmtInt((params * 4) / 1024)} KB of float32` : 'awaiting trainer'} />
-          <Tile label="text collected" value={model.corpusChars} fmt={(v) => fmtCompact(v)} unit="ch" sub={model.corpusChars >= MIN_CORPUS ? 'kept pages, as text' : model.step > 0 ? 'not reported by this feed' : `needs ${fmtCompact(MIN_CORPUS, 0)} to start`} />
-          <Tile label="steps / sec" value={model.stepsPerSec || null} fmt={(v) => v.toFixed(1)} sub={`batch ${HP.batch} · cpu`} />
-          <Tile label="characters read" value={seen} fmt={(v) => fmtCompact(v)} sub={epochs > 0 ? `${epochs < 10 ? epochs.toFixed(2) : epochs.toFixed(0)} passes over the text` : 'one prediction per char'} />
+          <Tile label="validation loss" value={live ? (lastVal ?? null) : null} fmt={(v) => v.toFixed(3)} sub={lastVal != null && trained ? `gap ${lastVal - model.loss >= 0 ? '+' : '−'}${Math.abs(lastVal - model.loss).toFixed(3)}` : `every ${HP.valEvery} steps`} />
+          <Tile label="parameters" value={live ? params || null : null} fmt={(v) => fmtInt(v)} sub={params ? `${fmtInt((params * 4) / 1024)} KB of float32` : 'awaiting trainer'} />
+          <Tile label="text collected" value={live ? model.corpusChars : null} fmt={(v) => fmtCompact(v)} unit="ch" sub={model.corpusChars >= MIN_CORPUS ? 'kept pages, as text' : !live ? 'server not connected' : model.step > 0 ? 'not reported by the server' : `needs ${fmtCompact(MIN_CORPUS, 0)} to start`} />
+          <Tile label="steps / sec" value={live ? model.stepsPerSec || null : null} fmt={(v) => v.toFixed(1)} sub={`batch ${HP.batch} · cpu`} />
+          <Tile label="characters read" value={live ? seen : null} fmt={(v) => fmtCompact(v)} sub={epochs > 0 ? `${epochs < 10 ? epochs.toFixed(2) : epochs.toFixed(0)} passes over the text` : 'one prediction per char'} />
         </div>
       </header>
 
@@ -108,7 +109,7 @@ export default function Sepia() {
         </div>
       </Section>
 
-      <Section id="sp-try" title="Try it" kicker="SEPIA is tiny — it remembers 16 characters and has never been told what a word means — so it babbles. Type the start of a sentence and it continues it.">
+      <Section id="sp-try" title="Try it" kicker="SEPIA is a small character-level model with a 16-character context and no tokenizer. Enter a prompt and it continues it, one character at a time.">
         <Talk />
       </Section>
 
@@ -120,7 +121,7 @@ export default function Sepia() {
         <Architecture />
       </Section>
 
-      <Section id="sp-road" title="Roadmap" kicker="Three stages, with honest status tags and no dates.">
+      <Section id="sp-road" title="Roadmap" kicker="Three stages, each with its current status. No dates.">
         <Roadmap />
       </Section>
 
@@ -148,7 +149,7 @@ function Section({ id, title, kicker, children }: { id: string; title: string; k
 }
 
 function Tile({ label, value, fmt, sub, hot, unit }: { label: string; value: number | null; fmt: (v: number) => string; sub?: ReactNode; hot?: boolean; unit?: string }) {
-  const v = useTween(value ?? 0, 0.14)
+  const v = value ?? 0
   return (
     <div className={`sp-tile ${hot ? 'hot-tile' : ''}`}>
       <span className="label">{label}</span>

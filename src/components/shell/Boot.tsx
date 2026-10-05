@@ -3,10 +3,10 @@ import { Logo } from './Logo'
 import { SECTORS } from '@shared/sectors'
 
 const LINES = [
-  'lusca/os 0.1 · surfacing from the blue hole',
-  ...SECTORS.map((s) => `arm ${s.roman.padEnd(4, ' ')} ${s.name.toLowerCase().padEnd(11, '·')} awake`),
-  'mantle · sepia-0 ··········· training',
-  'neurons ···················· listening',
+  'lusca · connecting to server',
+  ...SECTORS.map((s) => `arm ${s.roman.padEnd(4, ' ')} ${s.name.toLowerCase()}`),
+  'mantle · sepia-0',
+  'neurons',
 ]
 
 /** One-shot boot sequence on first visit per session. Click to skip. */

@@ -228,7 +228,8 @@ export class CreatureScene {
   private agentLabel: HTMLElement | null = null
   private flashLabels: { el: HTMLElement; pos: THREE.Vector3; until: number }[] = []
   private labelTick = 0
-  private sectorCounts = new Array(ARMS).fill(0)
+  /** Pages kept per arm, from the server; null = no server data (label shows "—"). */
+  private sectorCounts: (number | null)[] = new Array(ARMS).fill(null)
 
   private tmpV = new THREE.Vector3()
   private tmpV2 = new THREE.Vector3()
@@ -335,7 +336,7 @@ export class CreatureScene {
     this.sectorLabels = SECTORS.map((s) => {
       const d = document.createElement('div')
       d.className = 'cl-sector'
-      d.innerHTML = `<span class="cl-roman">${s.roman}</span><span class="cl-name">${s.name}</span><span class="cl-count num">0</span>`
+      d.innerHTML = `<span class="cl-roman">${s.roman}</span><span class="cl-name">${s.name}</span><span class="cl-count num">—</span>`
       layer.appendChild(d)
       return d
     })
@@ -353,6 +354,19 @@ export class CreatureScene {
 
   select(id: number | null) {
     this.selected = id
+  }
+
+  /** Per-arm page counts from a hello / stats message; null clears them to "—". */
+  setSectorCounts(sectors: { id: number; pages: number }[] | null) {
+    this.sectorCounts.fill(null)
+    if (sectors) for (const s of sectors) if (s.id >= 0 && s.id < ARMS) this.sectorCounts[s.id] = s.pages
+  }
+
+  /** The server link is down: drop every agent, page and count so nothing stale is drawn. */
+  clear() {
+    this.reset([], [], [])
+    this.setSectorCounts(null)
+    if (this.labelLayer) for (const el of this.domainLabels) el.style.display = 'none'
   }
 
   /** Full reset from a hello snapshot (or store state). */
@@ -419,6 +433,7 @@ export class CreatureScene {
     switch (msg.t) {
       case 'hello':
         this.reset(msg.agents, msg.recent, msg.domains)
+        this.setSectorCounts(msg.sectors)
         return
       case 'agent': {
         const a = msg.agent
@@ -440,7 +455,8 @@ export class CreatureScene {
         this.pulse(this.nodeWorld(idx, new THREE.Vector3()), 0.05, 0.75, 0.9, 0.7, C.hot)
         const dom = this.domains.get(p.host.replace(/^www\./, ''))
         if (dom) dom.count++
-        this.sectorCounts[p.sector] = (this.sectorCounts[p.sector] ?? 0) + 1
+        const n = this.sectorCounts[p.sector]
+        if (n != null) this.sectorCounts[p.sector] = n + 1
         this.webDirty = true
         return
       }
@@ -475,7 +491,7 @@ export class CreatureScene {
         return
       }
       case 'stats':
-        for (const s of msg.sectors) this.sectorCounts[s.id] = s.pages
+        this.setSectorCounts(msg.sectors)
         return
       default:
         return
@@ -1368,7 +1384,8 @@ export class CreatureScene {
       el.style.transform = `translate3d(${v2.x.toFixed(1)}px, ${v2.y.toFixed(1)}px, 0) translate(-50%, -50%)`
       el.style.opacity = ok ? '1' : '0'
       const cnt = el.lastElementChild as HTMLElement
-      const txt = this.sectorCounts[i].toLocaleString('en-US')
+      const n = this.sectorCounts[i]
+      const txt = n == null ? '—' : n.toLocaleString('en-US')
       if (cnt.textContent !== txt) cnt.textContent = txt
       el.classList.toggle('act', this.uArmAct.value[i] > 0.25)
     }

@@ -15,7 +15,32 @@ import type {
   Trace,
 } from '@shared/protocol'
 
-export type ConnState = 'connecting' | 'live' | 'replay' | 'offline'
+/**
+ * Connection to the LUSCA server (src/lib/live.ts).
+ *  - connecting: no answer yet (first load, or a hidden tab reconnecting)
+ *  - live:       the server's hello has been applied; the store mirrors the server
+ *  - unreachable: the server cannot be reached; the client keeps retrying
+ * Only 'live' carries data. Outside it the store is empty and every live number
+ * must render "—" (see `useIsLive`, `fmtInt` and `CONN_TEXT`).
+ */
+export type ConnState = 'connecting' | 'live' | 'unreachable'
+
+const UNREACHABLE_TEXT = "Can't reach the LUSCA server — reconnecting…"
+
+/** One status line per connection state; the same words everywhere in the UI. */
+export const CONN_TEXT: Record<ConnState, string> & { /** @deprecated use `unreachable` */ offline: string } = {
+  live: 'Live from the LUSCA server',
+  connecting: 'Connecting to the LUSCA server…',
+  unreachable: UNREACHABLE_TEXT,
+  offline: UNREACHABLE_TEXT,
+}
+
+/** Short badge label per connection state. */
+export const CONN_LABEL: Record<ConnState, string> = {
+  live: 'LIVE',
+  connecting: 'CONNECTING',
+  unreachable: 'UNREACHABLE',
+}
 
 export interface RejectEvent {
   agentId: number
@@ -56,6 +81,8 @@ export interface LiveState {
   setConn: (c: ConnState) => void
   apply: (msg: ServerMsg) => void
   reset: (hello: Hello) => void
+  /** Drop every server-derived value (the link is down: nothing stale may look current). */
+  clear: () => void
 }
 
 const CAP_PAGES = 300
@@ -64,6 +91,8 @@ const CAP_AGENT_TRACES = 80
 const CAP_EVENTS = 200
 const CAP_LOSS = 2000
 
+// Placeholders for the typed fields while there is no server data. They are never
+// shown as values: consumers gate on `conn === 'live'` and render "—" otherwise.
 export const emptyStats: Stats = {
   pages: 0, tokens: 0, bytes: 0, domains: 0, frontier: 0, rejected: 0, dupes: 0, errors: 0,
   agentsActive: 0, agentsTotal: 0, pagesPerMin: 0, tokensPerMin: 0, uptime: 0,
@@ -80,26 +109,31 @@ function cap<T>(arr: T[], item: T, n: number): T[] {
   return next
 }
 
+const EMPTY_DATA = {
+  serverTime: 0,
+  agents: [] as AgentInfo[],
+  stats: emptyStats,
+  sectors: [] as SectorInfo[],
+  domains: {} as Record<string, DomainInfo>,
+  pages: [] as PageRecord[],
+  rejects: [] as RejectEvent[],
+  discovers: [] as DiscoverEvent[],
+  traces: [] as Trace[],
+  agentTraces: {} as Record<number, Trace[]>,
+  loss: [] as LossPoint[],
+  model: emptyModel,
+  samples: [] as { step: number; text: string }[],
+  neurons: [] as NeuronInfo[],
+  ink: [] as InkEvent[],
+}
+
 export const useLive = create<LiveState>((set, get) => ({
   conn: 'connecting',
-  serverTime: 0,
-  agents: [],
-  stats: emptyStats,
-  sectors: [],
-  domains: {},
-  pages: [],
-  rejects: [],
-  discovers: [],
-  traces: [],
-  agentTraces: {},
-  loss: [],
-  model: emptyModel,
-  samples: [],
-  neurons: [],
-  ink: [],
+  ...EMPTY_DATA,
   selectedAgent: null,
   setSelectedAgent: (id) => set({ selectedAgent: id }),
   setConn: (conn) => set({ conn }),
+  clear: () => set({ ...EMPTY_DATA }),
 
   reset: (h) => {
     const agentTraces: Record<number, Trace[]> = {}

@@ -71,7 +71,7 @@ export function Terms({ keys, className }: { keys: TermKey[]; className?: string
 /** The primary next step: plug a GPU in at /node. */
 export function NextStep({
   title = 'Start earning',
-  text = 'Plug your GPU in from this browser tab. No install, no account, no signature.',
+  text = 'Plug your GPU in from this browser tab. No install, no account. A wallet is only needed to receive SOL payouts.',
   secondary,
   className,
 }: {

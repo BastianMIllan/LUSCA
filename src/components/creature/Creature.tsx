@@ -16,7 +16,8 @@ export interface CreatureProps {
 /**
  * React host for the LUSCA creature. The scene is imperative: it is seeded from
  * the store once and then fed straight from the event bus, so React never
- * re-renders on the hot path.
+ * re-renders on the hot path. Its motion is decorative; every count it prints
+ * comes from the server and reads "—" while there is no link.
  */
 export function Creature({ variant = 'observatory', interactive = false, labels = false, selected = null, onSelect, className }: CreatureProps) {
   const host = useRef<HTMLDivElement>(null)
@@ -44,9 +45,15 @@ export function Creature({ variant = 'observatory', interactive = false, labels 
     sc.setLabelLayer(layer.current)
     const st = useLive.getState()
     sc.reset(st.agents, st.pages, Object.values(st.domains))
+    sc.setSectorCounts(st.conn === 'live' ? st.sectors : null)
     const off = bus.any((m) => sc.handle(m))
+    // link lost: the store was emptied; the scene must not keep drawing the old swarm
+    const offConn = useLive.subscribe((s, prev) => {
+      if (prev.conn === 'live' && s.conn !== 'live') sc.clear()
+    })
     return () => {
       off()
+      offConn()
       sc.dispose()
       scene.current = null
     }

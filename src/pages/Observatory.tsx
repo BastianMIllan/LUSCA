@@ -5,9 +5,11 @@ import { Inspector } from '@/components/obs/Inspector'
 import { Pipeline } from '@/components/obs/Pipeline'
 import { Tape } from '@/components/obs/Tape'
 import { Stat } from '@/components/obs/parts'
+import { ConnNote, connLed } from '@/components/ui/conn'
 import { bus } from '@/lib/bus'
 import { useSampled } from '@/lib/hooks'
-import { useLive } from '@/lib/store'
+import { CONN_LABEL, useLive } from '@/lib/store'
+import { DASH } from '@/lib/format'
 import '@/components/obs/parts.css'
 import './observatory.css'
 
@@ -70,24 +72,27 @@ export default function Observatory() {
 
   const shown = pinned ?? auto
   shownRef.current = shown
-  const accept = stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : 0
+  const live = conn === 'live'
+  const accept = live && stats.pages + stats.rejected > 0 ? (stats.pages / (stats.pages + stats.rejected)) * 100 : null
+  const v = (n: number) => (live ? n : null)
 
   return (
     <div className="obs">
       <header className="obs-head">
         <div className="obs-title">
           <div className="obs-kick mono">
-            <span className="hot">[01]</span> live view · {conn === 'live' ? 'live now' : conn === 'replay' ? 'replay of a real recorded crawl' : conn === 'offline' ? 'demo feed' : 'connecting'}
+            <span className="hot">[01]</span> live view · {live ? 'live from the server' : conn === 'connecting' ? 'connecting' : 'server unreachable'}
           </div>
           <h1 className="display">Observatory</h1>
-          <p className="obs-lede">Every agent reading the crypto web, right now. Click any glowing agent, or a row on the left, to see why it keeps or drops a page.</p>
+          <p className="obs-lede">Every agent fetching the crypto web, as it happens. Click any glowing agent, or a row on the left, to see why it keeps or drops a page.</p>
+          <ConnNote className="obs-conn" />
         </div>
         <div className="obs-stats">
-          <Stat label="pages kept" value={stats.pages} hot />
-          <Stat label="tokens" value={stats.tokens} compact />
-          <Stat label="hosts" value={stats.domains} />
-          <Stat label="frontier" value={stats.frontier} compact />
-          <Stat label="pages / min" value={stats.pagesPerMin} />
+          <Stat label="pages kept" value={v(stats.pages)} hot />
+          <Stat label="tokens" value={v(stats.tokens)} compact />
+          <Stat label="hosts" value={v(stats.domains)} />
+          <Stat label="frontier" value={v(stats.frontier)} compact />
+          <Stat label="pages / min" value={v(stats.pagesPerMin)} />
           <Stat label="accept rate" value={accept} suffix="%" />
         </div>
       </header>
@@ -98,7 +103,7 @@ export default function Observatory() {
             <span className="hot">A</span>&nbsp;&nbsp;<b>Arms</b>
           </span>
           <span>
-            {stats.agentsActive}/{stats.agentsTotal} active
+            {live ? `${stats.agentsActive}/${stats.agentsTotal}` : `${DASH}/${DASH}`} active
           </span>
         </div>
         <Roster selected={shown} onSelect={setPinned} />
@@ -107,8 +112,8 @@ export default function Observatory() {
       <section className="obs-stage brackets">
         <Creature variant="observatory" interactive labels selected={shown} onSelect={(id) => id !== null && setPinned(id)} />
         <div className="hud hud-tl mono">
-          <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} />
-          {conn === 'live' ? 'LIVE' : conn === 'replay' ? 'REPLAY' : conn === 'offline' ? 'SIM' : 'LINK'} · LUSCA/OBS · {stats.agentsActive} ARMS WORKING
+          <span className={connLed(conn)} />
+          {CONN_LABEL[conn]} · LUSCA/OBS · {live ? stats.agentsActive : DASH} AGENTS WORKING
         </div>
         <div className="hud hud-tr">
           <div className="lg">
@@ -130,7 +135,7 @@ export default function Observatory() {
             <i className="lg-sq lg-err" /> rejected
           </div>
         </div>
-        <div className="hud hud-bl mono">DRAG · ORBIT &nbsp;/&nbsp; SCROLL · ZOOM &nbsp;/&nbsp; CLICK A SUCKER &nbsp;/&nbsp; J K · CYCLE &nbsp;/&nbsp; 1–8 · ARM &nbsp;/&nbsp; ESC · FOLLOW</div>
+        <div className="hud hud-bl mono">DRAG · ORBIT &nbsp;/&nbsp; SCROLL · ZOOM &nbsp;/&nbsp; CLICK AN AGENT &nbsp;/&nbsp; J K · CYCLE &nbsp;/&nbsp; 1–8 · ARM &nbsp;/&nbsp; ESC · FOLLOW</div>
       </section>
 
       <aside className="obs-insp panel">
@@ -138,7 +143,7 @@ export default function Observatory() {
           <span>
             <span className="hot">B</span>&nbsp;&nbsp;<b>Inspector</b>
           </span>
-          <span>agent mind</span>
+          <span>decisions</span>
         </div>
         <Inspector agentId={shown} follow={pinned === null} onRelease={() => setPinned(null)} />
       </aside>

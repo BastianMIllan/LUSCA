@@ -1200,3 +1200,17 @@
   letter-spacing: 0.06em;
   color: var(--fg-3);
 }
+
+/* ═══ no-data states (server not connected / nothing yet) ══ */
+.tk-empty {
+  height: 100%;
+  align-items: center;
+  padding-left: 18px;
+}
+.sepia-empty {
+  display: grid;
+  place-items: center;
+  height: 150px;
+  font-size: var(--t-xs);
+  border: 1px dashed var(--line-2);
+}

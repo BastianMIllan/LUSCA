@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLive, type LiveState } from './store'
+import { useLive, type ConnState, type LiveState } from './store'
 
 /**
  * Subscribe to the live store but re-render at most every `ms` milliseconds.
@@ -30,6 +30,20 @@ export function useSampled<T>(selector: (s: LiveState) => T, ms = 120): T {
   return v
 }
 
+/** Connection state, sampled. */
+export function useConn(ms = 300): ConnState {
+  return useSampled((s) => s.conn, ms)
+}
+
+/**
+ * True only while the server link is up and its snapshot is applied. Every live
+ * number is gated on this: when it is false the store holds no data and the
+ * number renders "—".
+ */
+export function useIsLive(ms = 300): boolean {
+  return useSampled((s) => s.conn === 'live', ms)
+}
+
 /** Re-render on an interval (clocks, "ago" labels). */
 export function useNow(ms = 1000): number {
   const [now, setNow] = useState(() => Date.now())
@@ -40,7 +54,10 @@ export function useNow(ms = 1000): number {
   return now
 }
 
-/** Smoothly animated number (eases toward the target). */
+/**
+ * Smoothly eased value. For motion only (positions, depths, progress bars): the
+ * intermediate values are not data, so never print its output as a number.
+ */
 export function useTween(target: number, k = 0.12): number {
   const [v, setV] = useState(target)
   const cur = useRef(target)

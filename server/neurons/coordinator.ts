@@ -37,8 +37,18 @@
 // neuron only gets a new job once at least JOB_ROWS[size]/2 uncovered rows can
 // share it (or LUSCA_JOB_FILL_WAIT_S passed since its last job), and the
 // 'neurons' broadcast lists only the top LUSCA_NEURONS_TOP neurons by INK.
-// Raw device ids are never published (public ledger keys are salted hashes),
-// and wallets must be Solana base58 or EVM 0x addresses.
+// Raw device ids are never published (public ledger keys are salted hashes).
+//
+// Wallets: INK is credited to a wallet ONLY when neuron.register carries a valid session
+// token (`auth`, minted by server/auth after the wallet signed the sign-in message). A bare
+// `wallet` field is ignored: INK stays on the device (or label) account. On a device's first
+// verified register in the current payout period, the INK that device account earned in the
+// period moves to the wallet (once per period, persisted with the ledger).
+//
+// Payout periods: every account carries `periodInk` (INK since the last closed period). The
+// payout engine (server/payouts) reads the verified wallets' period INK through `payouts`
+// (PayoutLedger) and closes a period atomically: snapshot → persisted plan → reset with
+// carry-over → synchronous ledger save.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,7 +59,7 @@ import { ZONES, zoneFor } from '../../shared/protocol.ts'
 import type { ClientMsg, InkEvent, NeuronInfo, ServerMsg, SimJob, Zone } from '../../shared/protocol.ts'
 import { VEC_DIM, bestMatchesCPU } from '../../shared/vectorize.ts'
 import { f32ToB64 } from '../../shared/b64.ts'
-import type { CoordinatorApi, CoordinatorOptions, NeuronConn } from '../contracts.ts'
+import type { CoordinatorApi, CoordinatorOptions, NeuronConn, PayoutLedger, PeriodSnapshotRow } from '../contracts.ts'
 import { createIssuanceLog, hashId, loadHashSalt } from './issuance.ts'
 
 // ─── tunables ────────────────────────────────────────────────────────────────
@@ -198,6 +208,11 @@ export function encodeF32(arr: Float32Array): string {
 
 export function round2(x: number): number {
   return Math.round(x * 100) / 100
+}
+
+/** Period INK keeps 6 decimals: carry-over after the per-wallet cap is fractional. */
+export function round6(x: number): number {
+  return Math.round(x * 1e6) / 1e6
 }
 
 export function zoneIndex(zone: Zone): number {
@@ -486,6 +501,21 @@ export interface LedgerAccount {
   failed: number
   firstSeen: number
   lastSeen: number
+  /** Wallet accounts: ownership proven by a signed sign-in message (only these receive payouts). */
+  walletVerified?: boolean
+  /** INK since the last closed payout period (wallets: plus INK carried over from it). */
+  periodInk?: number
+  /** Device accounts: wallet this device's period INK moved to, and the period (last close time) of that move. */
+  linkedTo?: string
+  linkedPeriod?: number
+  /** Device accounts: salted hash of the network (IPv4 /24, IPv6 /64) that last earned INK on it. */
+  earnNet?: string
+}
+
+/** Last payout period whose reset is applied to this ledger. */
+export interface PayoutLedgerState {
+  lastClosedId: string | null
+  lastClosedEndsAt: number | null
 }
 
 export interface LedgerTotals {
@@ -517,6 +547,7 @@ export interface LedgerSnapshot {
 interface LedgerFile extends LedgerSnapshot {
   version: 1
   accounts: Record<string, LedgerAccount>
+  payouts?: PayoutLedgerState
 }
 
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
@@ -530,10 +561,21 @@ function displayName(a: LedgerAccount): string {
   return a.label
 }
 
+interface ParsedLedger {
+  totals: LedgerTotals
+  accounts: Map<string, LedgerAccount>
+  payouts: PayoutLedgerState
+}
+
 /** Parse ledger.json content. Throws on anything that is not a ledger object. */
-function parseLedger(raw: string): { totals: LedgerTotals; accounts: Map<string, LedgerAccount> } {
+function parseLedger(raw: string): ParsedLedger {
   const f = JSON.parse(raw) as Partial<LedgerFile> | null
   if (!f || typeof f !== 'object' || Array.isArray(f)) throw new Error('not a ledger object')
+  const ps = (f.payouts && typeof f.payouts === 'object' ? f.payouts : {}) as Partial<PayoutLedgerState>
+  const payouts: PayoutLedgerState = {
+    lastClosedId: typeof ps.lastClosedId === 'string' ? ps.lastClosedId : null,
+    lastClosedEndsAt: typeof ps.lastClosedEndsAt === 'number' && Number.isFinite(ps.lastClosedEndsAt) ? ps.lastClosedEndsAt : null,
+  }
   const t = (f.totals ?? {}) as Partial<LedgerTotals>
   const totals: LedgerTotals = {
     jobsDone: num(t.jobsDone),
@@ -568,6 +610,13 @@ function parseLedger(raw: string): { totals: LedgerTotals; accounts: Map<string,
       firstSeen: num(a.firstSeen, Date.now()),
       lastSeen: num(a.lastSeen, Date.now()),
     }
+    if (kind === 'wallet' && a.walletVerified === true) acc.walletVerified = true
+    const periodInk = num(a.periodInk)
+    if (periodInk > 0) acc.periodInk = periodInk
+    if (kind === 'device' && typeof a.linkedTo === 'string' && typeof a.linkedPeriod === 'number') {
+      acc.linkedTo = a.linkedTo
+      acc.linkedPeriod = a.linkedPeriod
+    }
     const prev = accounts.get(key)
     if (prev) {
       prev.ink += acc.ink
@@ -577,9 +626,11 @@ function parseLedger(raw: string): { totals: LedgerTotals; accounts: Map<string,
       prev.failed += acc.failed
       prev.firstSeen = Math.min(prev.firstSeen, acc.firstSeen)
       prev.lastSeen = Math.max(prev.lastSeen, acc.lastSeen)
+      if (acc.periodInk) prev.periodInk = (prev.periodInk ?? 0) + acc.periodInk
+      if (acc.walletVerified === true) prev.walletVerified = true
     } else accounts.set(key, acc)
   }
-  return { totals, accounts }
+  return { totals, accounts, payouts }
 }
 
 // ─── coordinator ────────────────────────────────────────────────────────────
@@ -591,6 +642,8 @@ export interface CoordinatorExtraOptions {
   log?: (level: 'info' | 'warn' | 'error', msg: string) => void
   /** Overrides for the env-derived limits (tests, embedding). */
   limits?: Partial<CoordinatorLimits>
+  /** Session-token check (server/auth). Without it no register is verified and no INK reaches a wallet. */
+  auth?: { checkToken(token: unknown): { wallet: string; exp: number } | null }
 }
 
 /** CoordinatorApi plus lifecycle and ledger accessors used by server/index.ts and http.ts. */
@@ -605,6 +658,8 @@ export interface LuscaCoordinator extends CoordinatorApi {
   balance(walletOrKey: string): LedgerAccount | null
   /** The limits this instance runs with. */
   limits(): CoordinatorLimits
+  /** Period INK of verified wallets, for the payout engine. */
+  payouts: PayoutLedger
 }
 
 interface PendingJob {
@@ -712,6 +767,7 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
   // ── ledger state ──
   let totals = emptyTotals()
   let accounts = new Map<string, LedgerAccount>()
+  let payoutState: PayoutLedgerState = { lastClosedId: null, lastClosedEndsAt: null }
   let ledgerDirty = false
   let loadFailed = false // ledger.json exists but could not be loaded: never overwrite it
   let saving: Promise<void> | null = null
@@ -759,9 +815,10 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     return { ok: false, code: errCode(last) || 'EUNKNOWN', msg: (last as Error)?.message ?? String(last) }
   }
 
-  function applyLedger(l: { totals: LedgerTotals; accounts: Map<string, LedgerAccount> }, from: string) {
+  function applyLedger(l: ParsedLedger, from: string) {
     totals = l.totals
     accounts = l.accounts
+    payoutState = l.payouts
     log('info', `ledger loaded${from === ledgerPath ? '' : ` from ${path.basename(from)}`}: ${accounts.size} accounts, ${round2(totals.inkIssued)} INK issued lifetime`)
   }
 
@@ -870,7 +927,10 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     const live = new Set([...peers.values()].map((p) => p.account))
     const cutoff = now - limits.accountIdleMs
     const victims: LedgerAccount[] = []
-    for (const a of accounts.values()) if (a.ink < EVICT_MAX_INK && a.lastSeen <= cutoff && !live.has(a.key)) victims.push(a)
+    // Verified wallets and accounts holding unpaid period INK are never evicted.
+    for (const a of accounts.values()) {
+      if (a.ink < EVICT_MAX_INK && a.lastSeen <= cutoff && !live.has(a.key) && !a.walletVerified && !((a.periodInk ?? 0) > 0)) victims.push(a)
+    }
     if (!victims.length) return 0
     victims.sort((x, y) => x.lastSeen - y.lastSeen || x.ink - y.ink)
     const n = Math.min(victims.length, accounts.size - Math.floor(limits.maxAccounts * EVICT_TO))
@@ -894,7 +954,15 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       updatedAt: Date.now(),
       totals: { ...totals, inkIssued: round2(totals.inkIssued) },
       leaderboard: leaderboard(),
-      accounts: Object.fromEntries([...accounts].map(([k, a]) => [k, { ...a, ink: round2(a.ink) }])),
+      accounts: Object.fromEntries(
+        [...accounts].map(([k, a]) => {
+          const out: LedgerAccount = { ...a, ink: round2(a.ink) }
+          if (a.periodInk && a.periodInk > 0) out.periodInk = round6(a.periodInk)
+          else delete out.periodInk
+          return [k, out]
+        }),
+      ),
+      payouts: { ...payoutState },
     }
     return JSON.stringify(file, null, 1)
   }
@@ -1034,10 +1102,142 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       const now = Date.now()
       if (!canCreateAccount(peer.ip, now)) return null
       a = { key: peer.account, kind: peer.accountKind, wallet: peer.info.wallet, label: peer.info.label, ink: 0, flops: 0, jobs: 0, verified: 0, failed: 0, firstSeen: now, lastSeen: now }
+      // A wallet account is only ever reached through a verified register (see register()).
+      if (peer.accountKind === 'wallet') a.walletVerified = true
       accounts.set(peer.account, a)
       newAccounts.add(accountNetKey(peer.ip), now)
     }
     return a ?? null
+  }
+
+  // ── payout periods (PayoutLedger) ──
+
+  /** Period INK of every verified wallet holding some, largest first. */
+  function periodSnapshot(): PeriodSnapshotRow[] {
+    const out: PeriodSnapshotRow[] = []
+    for (const a of accounts.values()) {
+      const ink = a.periodInk ?? 0
+      if (a.kind === 'wallet' && a.walletVerified && a.wallet && ink > 0) out.push({ wallet: a.wallet, ink: round6(ink) })
+    }
+    return out.sort((x, y) => y.ink - x.ink || (x.wallet < y.wallet ? -1 : 1))
+  }
+
+  /** Synchronous save right now (payout period boundaries); a failure leaves the ledger dirty for the next save. */
+  function saveNowSync(why: string): boolean {
+    if (loadFailed) return false
+    try {
+      writeLedgerSync(serializeLedger())
+      // An async save that serialized earlier may still land after this one: write again then.
+      if (saving) markDirty()
+      else ledgerDirty = false
+      return true
+    } catch (e) {
+      log('error', `ledger save (${why}) failed: ${(e as Error).message}`)
+      markDirty()
+      return false
+    }
+  }
+
+  /** Reset every account's period INK and add the carry-over back (wallet → INK). */
+  function applyClose(periodId: string, endsAt: number, carry: Record<string, number>, subtract: PeriodSnapshotRow[] | null) {
+    const sub = new Map((subtract ?? []).map((r) => [r.wallet, r.ink]))
+    for (const a of accounts.values()) {
+      if (!a.periodInk) continue
+      if (subtract && a.kind === 'wallet' && a.wallet && sub.has(a.wallet)) {
+        // Recovery: only the INK of the persisted plan is consumed; anything newer stays.
+        const left = Math.max(0, a.periodInk - (sub.get(a.wallet) ?? 0))
+        a.periodInk = left > 1e-9 ? round6(left) : 0
+      } else if (!subtract || a.kind !== 'wallet') a.periodInk = 0
+      if (!a.periodInk) delete a.periodInk
+    }
+    for (const [wallet, ink] of Object.entries(carry)) {
+      if (!(ink > 0)) continue
+      const a = accounts.get(`wallet:${wallet}`)
+      if (a) a.periodInk = round6((a.periodInk ?? 0) + ink)
+    }
+    payoutState = { lastClosedId: periodId, lastClosedEndsAt: endsAt }
+    ledgerDirty = true
+  }
+
+  const payoutLedger: PayoutLedger = {
+    periodSnapshot,
+    closePeriod(periodId, endsAt, plan) {
+      if (loadFailed) throw new Error('the INK ledger is not being saved (unreadable ledger.json); refusing to close a payout period')
+      const snap = periodSnapshot()
+      const carry = plan(snap) // persists the period plan; throws → nothing changes
+      applyClose(periodId, endsAt, carry, null)
+      saveNowSync(`close ${periodId}`)
+      return snap
+    },
+    reconcileClose(periodId, endsAt, snapshot, carry) {
+      if ((payoutState.lastClosedEndsAt ?? -Infinity) >= endsAt) return false
+      applyClose(periodId, endsAt, carry, snapshot)
+      log('warn', `payout period ${periodId}: the ledger reset was not saved before a restart; re-applied from the period file`)
+      saveNowSync(`reconcile ${periodId}`)
+      return true
+    },
+    carryBack(wallet, ink) {
+      if (!(ink > 0)) return
+      let a = accounts.get(`wallet:${wallet}`)
+      if (!a) {
+        const now = Date.now()
+        a = { key: `wallet:${wallet}`, kind: 'wallet', wallet, label: `${wallet.slice(0, 4)}…${wallet.slice(-4)}`, ink: 0, flops: 0, jobs: 0, verified: 0, failed: 0, firstSeen: now, lastSeen: now, walletVerified: true }
+        accounts.set(a.key, a)
+      }
+      a.periodInk = round6((a.periodInk ?? 0) + ink)
+      ledgerDirty = true
+      saveNowSync(`carry ${wallet.slice(0, 4)}…`)
+    },
+    lastClosed() {
+      return payoutState.lastClosedId !== null && payoutState.lastClosedEndsAt !== null ? { id: payoutState.lastClosedId, endsAt: payoutState.lastClosedEndsAt } : null
+    },
+    lifetimeInk(wallet) {
+      return round2(accounts.get(`wallet:${wallet}`)?.ink ?? 0)
+    },
+    periodInk(wallet) {
+      const a = accounts.get(`wallet:${wallet}`)
+      return a?.walletVerified ? round6(a.periodInk ?? 0) : 0
+    },
+    isVerified(wallet) {
+      return accounts.get(`wallet:${wallet}`)?.walletVerified === true
+    },
+  }
+
+  /**
+   * First verified register of a device in the current period: move the INK that device account
+   * earned this period to the wallet. Once a device is linked to a wallet in a period, it cannot
+   * be moved to a different wallet until the next period. Returns the INK moved.
+   */
+  function linkDevice(device: string, wallet: string, ip: string, now: number): number {
+    const dev = accounts.get(`device:${device}`)
+    if (!dev) return 0
+    // Device ids are client-supplied, so holding one is no proof of owning it: device INK only moves
+    // to a wallet registering from the network that earned it. A claim from elsewhere neither moves
+    // INK nor locks the device to that wallet.
+    if ((dev.periodInk ?? 0) > 0 && dev.earnNet !== hid('net', accountNetKey(ip))) return 0
+    const marker = payoutState.lastClosedEndsAt ?? 0
+    if (dev.linkedPeriod === marker && dev.linkedTo && dev.linkedTo !== wallet) return 0
+    dev.linkedTo = wallet
+    dev.linkedPeriod = marker
+    markDirty()
+    const amount = round6(dev.periodInk ?? 0)
+    if (!(amount > 0)) return 0
+    const wkey = `wallet:${wallet}`
+    let w = accounts.get(wkey)
+    if (!w) {
+      if (!canCreateAccount(ip, now)) return 0
+      w = { key: wkey, kind: 'wallet', wallet, label: dev.label, ink: 0, flops: 0, jobs: 0, verified: 0, failed: 0, firstSeen: now, lastSeen: now, walletVerified: true }
+      accounts.set(wkey, w)
+      newAccounts.add(accountNetKey(ip), now)
+    }
+    w.walletVerified = true
+    dev.ink = round2(Math.max(0, dev.ink - amount))
+    delete dev.periodInk
+    w.ink += amount
+    w.periodInk = round6((w.periodInk ?? 0) + amount)
+    w.lastSeen = now
+    issuance.write({ ts: now, ev: 'link', from: hid('acct', dev.key), acct: hid('acct', wkey), ink: amount })
+    return amount
   }
 
   // ── identities: strikes, cooldowns, measured throughput ──
@@ -1655,6 +1855,8 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     if (acc) {
       acc.verified++
       acc.ink += ink
+      acc.periodInk = round6((acc.periodInk ?? 0) + ink)
+      if (acc.kind === 'device') acc.earnNet = hid('net', accountNetKey(peer.ip))
       acc.flops += p.flops
       acc.lastSeen = now
     }
@@ -1796,17 +1998,21 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
 
     const adapter = sanitizeAdapter(msg.adapter)
     const label = sanitizeLabel(msg.label, adapter)
-    const wallet = sanitizeWallet(msg.wallet)
+    // Only a wallet proven by a valid session token counts; a bare `wallet` field is ignored.
+    const authRaw = (msg as { auth?: unknown }).auth
+    const claims = authRaw !== undefined && authRaw !== null && authRaw !== '' ? (opts.auth?.checkToken(authRaw) ?? null) : null
+    const wallet = claims?.wallet ?? null
+    const authState: 'verified' | 'invalid' | 'none' = wallet ? 'verified' : authRaw ? 'invalid' : 'none'
     const claimed = clampGflops(msg.gflops)
     const claimedIdx = zoneIndex(zoneFor(claimed)) // never trust the client's zone
     const kind: NeuronInfo['kind'] = msg.kind === 'desktop' ? 'desktop' : 'browser'
     const rawDevice = adapter?.deviceId ?? adapter?.device
     const device = typeof rawDevice === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(rawDevice) ? rawDevice : null
 
-    // Strikes / cooldowns / measurements: device → wallet → remote ip.
+    // Strikes / cooldowns / measurements: device → verified wallet → remote ip.
     const strikeKey = device ? `device:${device}` : wallet ? `wallet:${wallet}` : `ip:${ip}`
 
-    // Ledger key: wallet → device id → label.
+    // Ledger key: verified wallet → device id → label.
     let key: string
     let accKind: LedgerAccount['kind']
     if (wallet) {
@@ -1829,7 +2035,9 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     const existing = peers.get(conn.id)
     if (existing) {
       // Re-register on the same connection: update identity, keep counters and any job in flight.
-      if (key !== existing.account && now - existing.accountSetAt < ACCOUNT_SWITCH_MS) {
+      // Linking or unlinking a verified wallet is exempt from the switch limit (sign-in / sign-out).
+      const walletSwitch = accKind === 'wallet' || existing.accountKind === 'wallet'
+      if (key !== existing.account && !walletSwitch && now - existing.accountSetAt < ACCOUNT_SWITCH_MS) {
         refuse(conn, `ledger account switch too frequent — retry in ${Math.ceil((existing.accountSetAt + ACCOUNT_SWITCH_MS - now) / 1000)} s`)
         return
       }
@@ -1841,13 +2049,16 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       existing.claimedIdx = claimedIdx
       existing.info = { ...existing.info, label, kind, wallet }
       refreshInfo(existing)
+      const moved = wallet && device ? linkDevice(device, wallet, ip, now) : 0
       const acc = accounts.get(key)
       if (acc) {
         acc.label = label
         acc.lastSeen = now
+        if (wallet) acc.walletVerified = true
         markDirty()
       }
-      safeSend(conn, { t: 'neuron.ok', neuron: { ...existing.info, ink: round2(existing.info.ink) } })
+      if (moved > 0) log('info', `linked this period's device INK to ${wallet!.slice(0, 4)}…${wallet!.slice(-4)}: ${round2(moved)} INK`)
+      safeSend(conn, { t: 'neuron.ok', neuron: { ...existing.info, ink: round2(existing.info.ink) }, auth: authState })
       neuronsChanged()
       return
     }
@@ -1863,10 +2074,12 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       return
     }
 
+    const moved = wallet && device ? linkDevice(device, wallet, ip, now) : 0
     const acc = accounts.get(key)
     if (acc) {
       acc.label = label
       acc.lastSeen = now
+      if (wallet) acc.walletVerified = true
       markDirty()
     }
 
@@ -1905,8 +2118,13 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
     identOf(idents, strikeKey).lastAt = now
     refreshInfo(peer)
     peers.set(conn.id, peer)
-    safeSend(conn, { t: 'neuron.ok', neuron: { ...info } })
-    log('info', `+ neuron ${label} · claims ${zoneAt(claimedIdx)} (${claimed} GFLOPS) · ink zone ${info.zone}${wallet ? ` · ${wallet.slice(0, 4)}…${wallet.slice(-4)}` : ''}`)
+    safeSend(conn, { t: 'neuron.ok', neuron: { ...info }, auth: authState })
+    log(
+      'info',
+      `+ neuron ${label} · claims ${zoneAt(claimedIdx)} (${claimed} GFLOPS) · ink zone ${info.zone}` +
+        `${wallet ? ` · verified ${wallet.slice(0, 4)}…${wallet.slice(-4)}` : authState === 'invalid' ? ' · invalid auth token (INK stays on the device)' : ''}` +
+        `${moved > 0 ? ` · linked ${round2(moved)} period INK` : ''}`,
+    )
     neuronsChanged()
   }
 
@@ -2007,8 +2225,16 @@ export function createCoordinator(opts: CoordinatorOptions & CoordinatorExtraOpt
       if (!q) return null
       const evm = EVM_ADDR_RE.test(q) ? q.toLowerCase() : null
       const a = accounts.get(q) ?? accounts.get(`wallet:${evm ?? q}`)
-      return a ? { ...a, key: publicKey(a.key), ink: round2(a.ink) } : null
+      if (!a) return null
+      const { linkedTo: _l, linkedPeriod: _p, earnNet: _n, ...pub } = a
+      void _l
+      void _p
+      void _n
+      const out: LedgerAccount = { ...pub, key: publicKey(a.key), ink: round2(a.ink) }
+      if (out.periodInk !== undefined) out.periodInk = round6(out.periodInk)
+      return out
     },
     limits: () => ({ ...limits }),
+    payouts: payoutLedger,
   }
 }

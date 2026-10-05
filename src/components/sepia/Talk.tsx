@@ -59,7 +59,6 @@ const fill = (f: number) => ({ '--fill': `${(f * 100).toFixed(1)}%` }) as CSSPro
 
 export function Talk() {
   const conn = useSampled((s) => s.conn, 400)
-  const model = useSampled((s) => s.model, 1000)
   const latest = useSampled((s) => s.samples[0] ?? null, 1000)
   const still = useMedia('(prefers-reduced-motion: reduce)')
   const live = conn === 'live'
@@ -131,11 +130,9 @@ export function Talk() {
   }
 
   const offNote =
-    conn === 'replay'
-      ? 'you are watching a replay of a recorded run. generation needs the live coordinator — the model weights live there, not in your browser.'
-      : conn === 'offline'
-        ? 'no coordinator reachable and no recording — this page is running a synthetic loss feed. there is no model attached to talk to.'
-        : 'linking to the coordinator… generation unlocks the moment it answers.'
+    conn === 'unreachable'
+      ? 'Can’t reach the LUSCA server — reconnecting… Generation runs on the server; the model weights are not in your browser.'
+      : 'Connecting to the server… generation is available once it answers.'
 
   const tempWord = temp < 0.45 ? 'timid · repeats itself' : temp < 0.95 ? 'balanced' : temp < 1.25 ? 'adventurous' : 'feral · invents letters'
 
@@ -227,7 +224,7 @@ export function Talk() {
 
           {!live && (
             <p id="tk-off" className="tk-note mono">
-              <span className="tag">{conn === 'replay' ? 'replay' : conn === 'offline' ? 'sim' : 'linking'}</span> {offNote}
+              <span className="tag">{conn === 'unreachable' ? 'offline' : 'connecting'}</span> {offNote}
             </p>
           )}
           {err && (
@@ -329,11 +326,6 @@ export function Talk() {
               </li>
             ))}
           </ol>
-        )}
-        {conn === 'replay' && model.step > 0 && (
-          <div className="tk-foot mono">
-            recorded model state: step {fmtInt(model.step)} · loss {fmtLoss(model.loss)}
-          </div>
         )}
       </section>
     </div>

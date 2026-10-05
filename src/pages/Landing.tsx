@@ -6,10 +6,13 @@ import { SECTORS } from '@shared/sectors'
 import { Creature } from '@/components/creature/Creature'
 import { Count, Spark } from '@/components/obs/parts'
 import { Logo } from '@/components/shell/Logo'
+import { INK_LINE, payoutStatus, solAmt, usePayoutRules } from '@/components/docs/payout'
+import { HP } from '@/components/sepia/model'
+import { connLed } from '@/components/ui/conn'
 import { bus } from '@/lib/bus'
-import { useSampled } from '@/lib/hooks'
-import { useLive } from '@/lib/store'
-import { fmtCompact, fmtInt } from '@/lib/format'
+import { useConn, useIsLive, useSampled } from '@/lib/hooks'
+import { CONN_TEXT, useLive } from '@/lib/store'
+import { DASH, fmtCompact, fmtFixed, fmtInt } from '@/lib/format'
 import '@/components/obs/parts.css'
 import './landing.css'
 
@@ -33,7 +36,8 @@ function SecHead({ i, kicker, title, children }: { i: string; kicker: string; ti
 function Telemetry() {
   const s = useSampled((st) => st.stats, 400)
   const m = useSampled((st) => st.model, 600)
-  const conn = useSampled((st) => st.conn, 600)
+  const conn = useConn(600)
+  const live = conn === 'live'
   const rows: [string, number, boolean?][] = [
     ['pages kept', s.pages],
     ['tokens collected', s.tokens, true],
@@ -44,33 +48,32 @@ function Telemetry() {
   return (
     <div className="tele">
       <div className="tele-head">
-        <span className={`led ${conn === 'live' ? 'on pulse' : 'white pulse'}`} />
-        <span>{conn === 'live' ? 'live right now' : conn === 'replay' ? 'replay of a real crawl' : 'telemetry'}</span>
+        <span className={connLed(conn)} />
+        <span>{live ? 'live from the server' : conn === 'connecting' ? 'connecting…' : 'server unreachable'}</span>
       </div>
       {rows.map(([k, v, c]) => (
         <div key={k} className="tele-row">
           <span className="label">{k}</span>
           <span className="tele-v">
-            <Count value={v} compact={c} />
+            <Count value={live ? v : null} compact={c} />
           </span>
         </div>
       ))}
       <div className="tele-row">
         <span className="label">model loss</span>
-        <span className="tele-v hot num">{m.loss ? m.loss.toFixed(3) : '—'}</span>
+        <span className="tele-v hot num">{live && m.step > 0 ? fmtFixed(m.loss, 3) : DASH}</span>
       </div>
     </div>
   )
 }
 
 function Ticker() {
+  const conn = useConn(600)
   const pages = useSampled((st) => st.pages.slice(0, 24), 2500)
-  const items = pages.length
-    ? pages
-    : SECTORS.map((s) => ({ id: s.key, host: s.seeds[0].split('/')[2], title: s.blurb, tokens: 0, sector: s.id }))
+  const live = conn === 'live'
   const row = (
     <>
-      {items.map((p) => (
+      {pages.map((p) => (
         <span key={p.id} className="tk-item">
           <span className="tk-sec">{SECTORS[p.sector]?.roman}</span>
           <span className="tk-host">{p.host.replace(/^www\./, '')}</span>
@@ -84,13 +87,19 @@ function Ticker() {
   return (
     <div className="ticker" aria-label="Pages the agents just kept">
       <div className="tk-label">
-        <span className="led on pulse" /> just kept
+        <span className={live ? 'led on pulse' : 'led'} /> just kept
       </div>
       <div className="tk-track">
-        <div className="tk-run">
-          {row}
-          {row}
-        </div>
+        {live && pages.length > 0 ? (
+          <div className="tk-run">
+            {row}
+            {row}
+          </div>
+        ) : (
+          <div className="tk-item tk-empty">
+            <span className="tk-host">{live ? 'no pages kept since the server started' : CONN_TEXT[conn]}</span>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -107,7 +116,7 @@ function Hero() {
 
       <div className="hero-top mono">
         <span>[ 00 ]</span>
-        <span>lusca · testnet</span>
+        <span>lusca · open corpus · verified gpu work</span>
         <nav className="hero-jump" aria-label="On this page">
           <a href="#how">how it works</a>
           <a href="#start">start earning</a>
@@ -118,21 +127,22 @@ function Hero() {
 
       <div className="hero-copy">
         <h1 className="hero-h display">
-          <span className="hh-line">Eight arms.</span>
+          <span className="hh-line">Open corpus.</span>
           <span className="hh-line">
-            One <em>mind</em>.
+            Verified <em>work</em>.
           </span>
         </h1>
         <p className="hero-p">
-          LUSCA is a swarm of crawler agents that reads the crypto web and trains a small AI model, in public, on what it keeps. <b>Plug in your GPU</b>{' '}
-          to check its work, and earn <b className="hot">INK</b> points for every job the network verifies.
+          LUSCA runs agents that fetch public crypto web pages, score them for relevance and keep the useful ones in an open corpus. A small language
+          model trains on that corpus in public. <b>Connect your GPU</b> from the browser to run deduplication jobs; the server re-checks every job
+          and credits <b className="hot">INK</b>. Each payout period, the payout pool is split by INK and paid in SOL to verified wallets.
         </p>
         <div className="hero-cta">
           <Link to="/node" className="btn primary lg">
             start earning <span aria-hidden="true">→</span>
           </Link>
           <Link to="/live" className="btn lg">
-            watch it live
+            open the live view
           </Link>
         </div>
         <div className="hero-chips mono">
@@ -153,42 +163,41 @@ function Hero() {
 function HowItWorks() {
   const s = useSampled((st) => st.stats, 800)
   const m = useSampled((st) => st.model, 800)
-  const conn = useSampled((st) => st.conn, 1000)
+  const conn = useConn(1000)
+  const live = conn === 'live'
   const steps = [
     {
       n: '01',
-      k: 'read',
-      t: 'Agents read the crypto web',
-      d: '24 agents visit governance forums, research, developer docs and standards. Each page gets a taste score from 0 to 1. Only crypto-relevant pages are kept.',
-      live: `${fmtInt(s.pages)} pages kept · ${fmtInt(s.domains)} websites`,
+      k: 'ingest',
+      t: 'Agents fetch the crypto web',
+      d: 'Agents visit governance forums, research, developer docs and standards. Each page gets a taste score from 0 to 1. Only crypto-relevant pages are kept.',
+      live: live ? `${fmtInt(s.pages)} pages kept · ${fmtInt(s.domains)} websites` : `${DASH} pages kept · ${DASH} websites`,
       to: '/live',
-      cta: 'watch them live',
+      cta: 'open the live view',
     },
     {
       n: '02',
-      k: 'learn',
-      t: 'A small AI model learns from it',
-      d: 'Every kept page becomes training data for SEPIA, a small AI model that trains in public. You can watch it improve and type to it.',
-      live: m.step ? `step ${fmtInt(m.step)} · loss ${m.loss.toFixed(3)}` : 'warming up',
+      k: 'train',
+      t: 'A small language model trains on it',
+      d: 'Every kept page becomes training text for SEPIA, a small character-level model that trains in public. The loss curve and samples are on the Model page, and you can prompt it.',
+      live: !live ? `step ${DASH} · loss ${DASH}` : m.step ? `step ${fmtInt(m.step)} · loss ${fmtFixed(m.loss, 3)}` : 'waiting for enough text to start',
       to: '/sepia',
       cta: 'see the model',
     },
     {
       n: '03',
-      k: 'earn',
-      t: 'Your GPU checks the work. You earn.',
-      d: 'Your graphics card compares new pages against the collection to catch duplicates. The server re-checks your answers. Every verified job earns INK.',
-      live: `${fmtInt(s.jobsVerified)} jobs verified · ${fmtCompact(s.inkIssued)} INK issued`,
+      k: 'verify',
+      t: 'Your GPU checks the work',
+      d: 'Your graphics card compares new pages against the corpus to catch near-duplicates. The server re-computes part of every answer; each verified job earns INK.',
+      live: live ? `${fmtInt(s.jobsVerified)} jobs verified · ${fmtCompact(s.inkIssued)} INK issued` : `${DASH} jobs verified · ${DASH} INK issued`,
       to: '/node',
       cta: 'start earning',
     },
   ]
   return (
     <section className="sec how" id="how">
-      <SecHead i="01" kicker="how it works" title="Three steps. All live.">
-        {conn === 'live'
-          ? 'Everything below is the running system. The numbers update as the swarm works.'
-          : 'This is a recording of a real crawl. Run LUSCA locally, or connect to a live server, to see it now.'}
+      <SecHead i="01" kicker="how it works" title="Three stages, one pipeline.">
+        {live ? 'The figures below come from the running server and update as it works.' : `${CONN_TEXT[conn]} Figures show “—” until it answers.`}
       </SecHead>
       <ol className="how-steps">
         {steps.map((st) => (
@@ -200,7 +209,7 @@ function HowItWorks() {
             <h3 className="how-t">{st.t}</h3>
             <p className="how-d">{st.d}</p>
             <div className="how-live mono">
-              <span className="led on pulse" /> {st.live}
+              <span className={live ? 'led on pulse' : 'led'} /> {st.live}
             </div>
             <Link to={st.to} className="how-cta mono">
               {st.cta} →
@@ -211,7 +220,7 @@ function HowItWorks() {
       <dl className="terms">
         <div>
           <dt>Agent</dt>
-          <dd>an automated reader that visits crypto websites and decides which pages to keep</dd>
+          <dd>an automated program that fetches crypto websites and decides which pages to keep</dd>
         </div>
         <div>
           <dt>Arm</dt>
@@ -231,7 +240,7 @@ function HowItWorks() {
         </div>
         <div>
           <dt>INK</dt>
-          <dd>points for work the network has checked; testnet, not money</dd>
+          <dd>points for verified GPU work; each payout period, the payout pool is split by INK and paid in SOL to verified wallets</dd>
         </div>
       </dl>
     </section>
@@ -249,8 +258,8 @@ function StartEarning() {
   ]
   return (
     <section className="sec start" id="start">
-      <SecHead i="02" kicker="start earning" title="Earning in 60 seconds.">
-        No install, no account and no wallet required. Connect a wallet only if you want INK credited to it.
+      <SecHead i="02" kicker="start earning" title="Start in about a minute.">
+        No install and no account. Earning INK needs no wallet; connect and verify a wallet only to receive SOL payouts.
       </SecHead>
       <div className="start-grid">
         <ol className="start-steps">
@@ -269,7 +278,7 @@ function StartEarning() {
             <span>
               <b>What you need</b>
             </span>
-            <span>that's it</span>
+            <span>requirements</span>
           </div>
           <ul className="need">
             <li>
@@ -286,7 +295,7 @@ function StartEarning() {
             </li>
             <li>
               <span className="need-k mono">wallet</span>
-              <span>optional; on testnet LUSCA never asks you to sign anything</span>
+              <span>only to receive SOL: sign one plain-text message (not a transaction, no cost)</span>
             </li>
           </ul>
           <div className="start-cta">
@@ -345,30 +354,46 @@ function Tiers() {
   )
 }
 
-/* ─── 04 why it pays more ────────────────────────────────── */
-
-const VERSUS: [string, string, string][] = [
-  ['who does the work', 'the team’s servers. you burn about 2 SOL of tokens for a share of fees, then wait.', 'you do, with a browser tab or a GPU. every job is spot-checked.'],
-  ['how rewards are split', 'equal shares for every uncapped crawler that reads 25 new pages in a 12-hour round. the team’s scheduler clears that bar, not the owner.', 'by verified work, so extra wallets earn nothing extra.'],
-  ['earning limit', 'earning stops at 2× the SOL burned; the crawler keeps working unpaid. the cap was added retroactively on day one.', 'no slot cap. points accrue for every verified job.'],
-  ['how many can join', '100 crawlers for sale. sales paused, reopened and paused again on day one.', 'anyone, while there is unchecked work.'],
-  ['where the money comes from', '40% of trading fees, nothing else. hourly volume fell about 95% during day one.', 'nothing yet: this is a testnet. planned: trading fees plus paid data products.'],
-  ['what you can see', 'a live page camera with each crawler’s reasoning, an open api and on-chain payouts.', 'every decision each agent makes, live. on-chain receipts are planned.'],
-  ['your gpu', 'not used.', 'one click in the browser. five tiers, EPI to HADAL.'],
-]
+/* ─── 04 how it differs ──────────────────────────────────── */
 
 function WhyMore() {
+  const { rules, fromServer } = usePayoutRules()
+  const VERSUS: [string, string, string][] = [
+    ['who does the work', 'the team’s servers. you burn about 2 SOL of tokens for a share of fees, then wait.', 'you do, with a browser tab or a GPU. the server spot-checks every job.'],
+    [
+      'how rewards are split',
+      'equal shares for every uncapped slot that reads 25 new pages in a 12-hour round. the team’s scheduler clears that bar, not the owner.',
+      'by INK earned from verified work in the payout period, so extra wallets earn nothing extra.',
+    ],
+    [
+      'earning limit',
+      'earning stops at 2× the SOL burned; the slot keeps working unpaid. the cap was added retroactively on day one.',
+      `at most ${fromServer ? solAmt(rules.maxWalletSol) : DASH} per wallet per period; the excess carries to the next period.`,
+    ],
+    ['how many can join', '100 slots for sale. sales paused, reopened and paused again on day one.', 'anyone, while there is unchecked work.'],
+    [
+      'where the money comes from',
+      '40% of trading fees, nothing else. hourly volume fell about 95% during day one.',
+      'creator fees from the owner’s token, routed to the treasury wallet. each period pays out a share of the treasury balance; no amount is guaranteed.',
+    ],
+    [
+      'what you can see',
+      'a live page camera with each slot’s reasoning, an open api and on-chain payouts.',
+      'every decision each agent makes, live; the treasury balance and every payout transaction on Solscan.',
+    ],
+    ['your gpu', 'not used.', 'one click in the browser. five tiers, EPI to HADAL.'],
+  ]
   return (
     <section className="sec versus" id="why">
-      <SecHead i="04" kicker="how it differs" title="Spiders wait. Octopi hunt.">
-        Buy-a-slot crawler projects sell a share of trading fees while their own servers do the crawling. LUSCA credits the work you do yourself, today
-        as testnet points.
+      <SecHead i="04" kicker="how it differs" title="Rewards follow verified work.">
+        Buy-a-slot projects sell a share of trading fees while their own servers do the work. LUSCA credits the work you do yourself: INK for verified
+        GPU jobs, split into SOL payouts each period.
       </SecHead>
       <div className="vs-table" role="table">
         <div className="vs-row vs-headrow" role="row">
           <span role="columnheader" />
           <span role="columnheader" className="vs-them">
-            spider-style projects
+            buy-a-slot projects
           </span>
           <span role="columnheader" className="vs-us">
             <Logo size={16} color="var(--ink)" /> lusca
@@ -390,11 +415,11 @@ function WhyMore() {
         ))}
       </div>
       <p className="vs-foot mono">
-        spider-style figures: public api and on-chain data, 4 oct 2026, 21:00–23:15 utc. rules in these projects change often.
+        buy-a-slot figures: public api and on-chain data, 4 oct 2026, 21:00–23:15 utc. rules in these projects change often.
       </p>
       <div className="anatomy-cta">
         <Link to="/earn" className="btn">
-          see the numbers →
+          see the treasury and payouts →
         </Link>
       </div>
     </section>
@@ -409,11 +434,11 @@ const STEPS: { st: AgentState; name: string; line: string }[] = [
   { st: 'parse', name: 'Parse', line: 'strips menus and ads, keeps the text, collects every link on the page.' },
   { st: 'taste', name: 'Taste', line: 'scores crypto relevance from 0 to 1. under 0.35, the page is dropped.' },
   { st: 'dedupe', name: 'Dedupe', line: 'checks the page is not a copy of something already kept.' },
-  { st: 'store', name: 'Store', line: 'adds the page to the dataset and sends it to the model.' },
+  { st: 'store', name: 'Store', line: 'adds the page to the corpus and sends it to the model.' },
 ]
 
 function WatchAgent() {
-  // Follow ONE agent through its loop so the sequence reads like a film, not noise.
+  // Follow ONE real agent through its loop so the sequence can be read step by step.
   const [featured, setFeatured] = useState<number | null>(null)
   const [cur, setCur] = useState<AgentState | null>(null)
   const [msgs, setMsgs] = useState<Record<string, string>>({})
@@ -422,6 +447,8 @@ function WatchAgent() {
   const shown = useRef<number | null>(null)
   const handoff = useRef(0)
   const agents = useSampled((s) => s.agents, 1000)
+  const conn = useConn(600)
+  const live = conn === 'live'
 
   useEffect(() => {
     const pick = () => {
@@ -456,28 +483,45 @@ function WatchAgent() {
     const id = window.setInterval(() => {
       if (feat.current === null && performance.now() > handoff.current) pick()
     }, 500)
+    // link lost: forget the agent being followed
+    const offConn = useLive.subscribe((s, prev) => {
+      if (prev.conn === 'live' && s.conn !== 'live') {
+        feat.current = null
+        shown.current = null
+        setFeatured(null)
+        setCur(null)
+        setMsgs({})
+      }
+    })
     return () => {
       offA()
       offT()
+      offConn()
       window.clearInterval(id)
     }
   }, [])
 
   const order: Record<string, number> = { seek: 0, fetch: 1, parse: 2, taste: 3, dedupe: 4, store: 5, reject: 3, error: 1 }
-  const at = cur ? order[cur] ?? -1 : -1
-  const failed = cur === 'reject' || cur === 'error'
-  const a = featured !== null ? agents.find((x) => x.id === featured) : undefined
+  const at = live && cur ? order[cur] ?? -1 : -1
+  const failed = live && (cur === 'reject' || cur === 'error')
+  const a = live && featured !== null ? agents.find((x) => x.id === featured) : undefined
   return (
     <section className="sec anatomy" id="watch">
       <SecHead i="05" kicker="watch an agent decide" title="One agent, one page, live.">
-        Every agent runs these six steps for every page. Below, one real agent is followed through them. Each line is what it actually reported.
+        Every agent runs these six steps for every page. Below, one real agent is followed through them. Each line is what it reported.
       </SecHead>
       <div className="follow mono" key={visit}>
-        <span className="led on pulse" />
-        following <b>{a ? `${a.code} ${a.name}` : '…'}</b>
-        <span className="dim">{a?.url ? `→ ${a.url.replace(/^https?:\/\//, '').slice(0, 72)}` : ''}</span>
+        <span className={connLed(conn)} />
+        {live ? (
+          <>
+            following <b>{a ? `${a.code} ${a.name}` : '…'}</b>
+            <span className="dim">{a?.url ? `→ ${a.url.replace(/^https?:\/\//, '').slice(0, 72)}` : ''}</span>
+          </>
+        ) : (
+          <span>{CONN_TEXT[conn]}</span>
+        )}
         {failed && <span className="tag" style={{ borderColor: 'var(--err)', color: 'var(--err)' }}>dropped</span>}
-        {cur === 'store' && <span className="tag solid">kept</span>}
+        {live && cur === 'store' && <span className="tag solid">kept</span>}
       </div>
       <ol className="steps">
         {STEPS.map((s, i) => {
@@ -487,14 +531,14 @@ function WatchAgent() {
               <span className="step-i num">{String(i + 1).padStart(2, '0')}</span>
               <span className="step-name display">{s.name}</span>
               <span className="step-line">{s.line}</span>
-              <span className="step-live mono">{msgs[s.st] ?? (state === 'todo' ? '' : '…')}</span>
+              <span className="step-live mono">{live ? (msgs[s.st] ?? (state === 'todo' ? '' : '…')) : ''}</span>
             </li>
           )
         })}
       </ol>
       <div className="anatomy-cta">
         <Link to="/live" className="btn">
-          watch all {agents.length || 24} agents at once →
+          {live ? `watch all ${fmtInt(agents.length)} agents at once →` : 'open the live view →'}
         </Link>
       </div>
     </section>
@@ -507,11 +551,14 @@ function Model() {
   const loss = useSampled((s) => s.loss.slice(-160).map((p) => p.loss), 1500)
   const model = useSampled((s) => s.model, 1000)
   const sample = useSampled((s) => s.samples[0] ?? null, 2000)
+  const live = useIsLive(1000)
+  const trained = live && model.step > 0
+  const vocab = live && model.vocab > 0 ? model.vocab : null
   return (
     <section className="sec sepia-t" id="model">
-      <SecHead i="06" kicker="the model" title="It learns while you watch.">
-        SEPIA is a small AI model trained only on pages the agents keep. Lower loss means better predictions. It is tiny, it babbles, and it improves every
-        minute.
+      <SecHead i="06" kicker="the model" title="Trained in public.">
+        SEPIA is a small character-level language model trained only on pages the agents keep. Loss measures how wrong its next-character guesses are;
+        lower is better. Its output is still mostly noise.
       </SecHead>
       <div className="sepia-grid">
         <div className="sepia-card panel">
@@ -519,15 +566,19 @@ function Model() {
             <span>
               <b>training loss</b>
             </span>
-            <span>step {fmtInt(model.step)}</span>
+            <span>step {trained ? fmtInt(model.step) : DASH}</span>
           </div>
           <div className="sepia-chart">
-            <Spark data={loss.length > 1 ? loss : [4.56, 4.56]} w={560} h={150} stroke="var(--fg)" />
-            <div className="sepia-loss num">{model.loss ? model.loss.toFixed(3) : '4.564'}</div>
+            {live && loss.length > 1 ? (
+              <Spark data={loss} w={560} h={150} stroke="var(--fg)" />
+            ) : (
+              <div className="sepia-empty mono dim">{live ? 'no training steps yet' : 'no data — server not connected'}</div>
+            )}
+            <div className="sepia-loss num">{trained ? fmtFixed(model.loss, 3) : DASH}</div>
           </div>
           <div className="sepia-meta mono">
-            <span>{fmtInt(model.params)} parameters</span>
-            <span>started at 4.564 (random guessing)</span>
+            <span>{live && model.params ? `${fmtInt(model.params)} parameters` : `${DASH} parameters`}</span>
+            <span>random guessing: {vocab ? `ln ${vocab} = ${Math.log(vocab).toFixed(3)}` : DASH}</span>
           </div>
         </div>
         <div className="sepia-card panel">
@@ -535,9 +586,11 @@ function Model() {
             <span>
               <b>latest sample</b>
             </span>
-            <span>{sample ? `step ${fmtInt(sample.step)}` : 'warming up'}</span>
+            <span>{live && sample ? `step ${fmtInt(sample.step)}` : DASH}</span>
           </div>
-          <p className="sepia-sample mono">{sample ? sample.text : 'the first sample appears after SEPIA has read 20,000 characters…'}</p>
+          <p className="sepia-sample mono">
+            {!live ? 'no data — server not connected' : sample ? sample.text : `SEPIA writes its first sample after ${fmtInt(HP.sampleEvery)} training steps.`}
+          </p>
           <Link to="/sepia" className="btn ghost sepia-link">
             try the model →
           </Link>
@@ -550,26 +603,27 @@ function Model() {
 /* ─── 07 why an octopus ──────────────────────────────────── */
 
 function WhyOctopus() {
+  const total = useSampled((s) => (s.conn === 'live' ? s.stats.agentsTotal : null), 2000)
   return (
     <section className="paper" id="octopus">
       <div className="paper-inner">
         <div className="paper-i mono">[ 07 ] · why an octopus · ~500,000,000 neurons</div>
         <div className="paper-big display">⅔</div>
         <div className="paper-copy">
-          <h2 className="display">of an octopus's neurons live in its arms.</h2>
+          <h2 className="display">of an octopus's neurons are in its arms.</h2>
           <p>
-            Each arm tastes, decides and grabs on its own; the brain only sets direction. LUSCA works the same way. Each agent picks its next link and
-            judges every page by itself. The center only coordinates, keeps the dataset and trains the model. The swarm widens with every agent that joins,
-            and every GPU checks more of its work.
+            Each arm senses and acts largely on its own; the brain sets direction. LUSCA is built the same way. Each agent picks its next link and
+            scores every page by itself. The central server only coordinates, keeps the corpus and trains the model. Spawned agents add capacity, and
+            connected GPUs check more of the work.
           </p>
           <div className="paper-facts">
             <div>
-              <span className="mono">8</span>
+              <span className="mono">{SECTORS.length}</span>
               <span>arms, one per area of the crypto web</span>
             </div>
             <div>
-              <span className="mono">24+</span>
-              <span>agents, and anyone can add more</span>
+              <span className="mono">{total === null ? DASH : fmtInt(total)}</span>
+              <span>agents running now; anyone can add more</span>
             </div>
             <div>
               <span className="mono">1</span>
@@ -584,26 +638,34 @@ function WhyOctopus() {
 
 /* ─── 08 questions ───────────────────────────────────────── */
 
+function PayoutLine() {
+  const { mode } = usePayoutRules()
+  return <>{payoutStatus(mode)}.</>
+}
+
 const FAQ: [string, ReactNode][] = [
-  ['Is it free?', 'Yes. There is nothing to buy: no token, no slot, no subscription. LUSCA is on testnet.'],
+  ['Is it free?', 'Yes. LUSCA sells nothing: no slot, no subscription, no token sale. You pay only for your own electricity.'],
   [
     'What is INK worth?',
     <>
-      INK are points that record verified work. On testnet they are not money and not a token. The planned mainnet pays contributors from real revenue
-      in proportion to INK. <Link to="/earn">How rewards work →</Link>
+      {INK_LINE} No amount is guaranteed: the pool depends on the treasury balance, which is funded by creator fees from the owner’s token. Status on
+      this server: <PayoutLine /> <Link to="/earn">Treasury and payouts →</Link>
     </>,
   ],
-  ['Is my wallet safe?', 'On testnet, LUSCA only reads your public address to credit INK to it. It never asks you to sign a message or a transaction. A wallet is optional.'],
+  [
+    'Do I need a wallet?',
+    'Not to earn INK. A wallet is needed only to receive SOL: you sign one plain-text message to prove you own it. It is not a transaction and costs nothing. LUSCA never asks for a transaction, a private key or a seed phrase.',
+  ],
   ['Will it slow down my computer?', 'It uses your GPU only while the Start earning tab is open and visible, and pauses as soon as you switch away. You can stop it any time.'],
   [
     'Which GPUs work?',
     'Any GPU in Chrome or Edge 113+, including laptop graphics. Faster cards land in deeper tiers and earn a bigger bonus. No WebGPU? A slower CPU mode still works.',
   ],
   [
-    'Is the crawling polite?',
+    'How do the agents fetch pages?',
     <>
-      Agents obey robots.txt and AI-training opt-outs (TDMRep headers, noai tags and robots rules aimed at AI crawlers), identify themselves as LuscaBot,
-      and wait at least 2 seconds between requests to the same site. Any site can opt out. <Link to="/docs/ethics">Crawler ethics →</Link>
+      Agents obey robots.txt and AI-training opt-outs (TDMRep headers, noai tags and robots rules aimed at AI-training bots), identify themselves as
+      LuscaBot, and wait at least 2 seconds between requests to the same site. Any site can opt out. <Link to="/docs/ethics">Data ethics →</Link>
     </>,
   ],
 ]
@@ -635,6 +697,7 @@ function Questions() {
 /* ─── footer ─────────────────────────────────────────────── */
 
 function Footer() {
+  const { rules, mode } = usePayoutRules()
   return (
     <footer className="foot">
       <div className="foot-links">
@@ -653,12 +716,12 @@ function Footer() {
         <div>
           <div className="label">learn</div>
           <Link to="/docs">docs</Link>
-          <Link to="/docs/ethics">crawler ethics</Link>
+          <Link to="/docs/ethics">data ethics</Link>
           <Link to="/docs/neurons">how jobs are verified</Link>
         </div>
         <div className="foot-note mono">
-          testnet. INK are points for verified work, not a security and not a promise of money. the crawler honors robots.txt and identifies itself as
-          LuscaBot.
+          {INK_LINE} {mode === 'live' ? `Payouts every ${rules.everyHours} h (UTC)` : payoutStatus(mode)}; no amount is guaranteed. LUSCA never asks for a transaction, a private key or a seed phrase.
+          The agents honor robots.txt and identify themselves as LuscaBot.
         </div>
       </div>
       <div className="foot-word display" aria-hidden="true">
@@ -670,7 +733,7 @@ function Footer() {
 
 export default function Landing() {
   useEffect(() => {
-    document.title = 'LUSCA — eight arms, one mind'
+    document.title = 'LUSCA — open crypto corpus and verified GPU work'
   }, [])
   return (
     <div className="landing">
