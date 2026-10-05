@@ -5,7 +5,7 @@ import type { Zone } from '@shared/protocol'
 import { ZONES } from '@shared/protocol'
 
 /** server/ingest/util.ts — USER_AGENT / ROBOTS_UA (default: no LUSCA_BOT_URL / LUSCA_BOT_CONTACT set) */
-export const USER_AGENT = 'LuscaBot/0.1 (+https://lusca.onrender.com/docs/ethics; data agent; respects robots.txt)'
+export const USER_AGENT = 'LuscaBot/0.1 (+https://lusca.ink/docs/ethics; data agent; respects robots.txt)'
 export const ROBOTS_TOKEN = 'LuscaBot'
 
 export const CRAWL = {

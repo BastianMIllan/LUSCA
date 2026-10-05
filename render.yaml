@@ -58,7 +58,13 @@ services:
         sync: false
       # Wallet sign-in: host named in the signed message; must match the public URL.
       - key: LUSCA_PUBLIC_HOST
-        value: lusca.onrender.com
+        value: lusca.ink
+      # Page requests on *.onrender.com get a 301 to this host (API/WS/health never redirect).
+      - key: LUSCA_CANONICAL_HOST
+        value: lusca.ink
+      # Render's edge is Cloudflare: trust its ranges so the visitor IP (not the edge) is used.
+      - key: LUSCA_TRUSTED_PROXIES
+        value: loopback,private,cloudflare
       # HMAC key for 30-day wallet session tokens. Secret: enter in the dashboard (unset =
       # generated once into LUSCA_DATA/auth.secret on the disk).
       - key: LUSCA_AUTH_SECRET

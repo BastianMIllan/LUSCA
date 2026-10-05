@@ -3,7 +3,7 @@ import { NEURON } from '../facts'
 import { INK_LINE, PayoutRulesList, payoutStatus, usePayoutRules } from '../payout'
 import { C, Callout, Code, H3, Spec, Src } from '../ui'
 
-const SIGN_IN_MESSAGE = `lusca.onrender.com wants you to sign in with your Solana account:
+const SIGN_IN_MESSAGE = `lusca.ink wants you to sign in with your Solana account:
 <your wallet address>
 
 Link this wallet to LUSCA to receive SOL payouts for verified GPU work.

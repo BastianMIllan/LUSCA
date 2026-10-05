@@ -1492,6 +1492,16 @@ export function createHub(opts: HubOptions): Hub {
     stream.pipe(res)
   }
 
+  // LUSCA_CANONICAL_HOST (e.g. lusca.ink): page requests that arrive on the platform hostname
+  // (*.onrender.com) get a 301 to the canonical host, so visitors, share links and the wallet
+  // sign-in message all use one domain. API, WebSocket and health requests are never redirected.
+  const canonicalHost = (process.env.LUSCA_CANONICAL_HOST ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+  const shouldCanonicalize = (req: http.IncomingMessage, isApi: boolean) => {
+    if (!canonicalHost || isApi || (req.method !== 'GET' && req.method !== 'HEAD')) return false
+    const host = String(req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '')
+    return host !== canonicalHost && host.endsWith('.onrender.com')
+  }
+
   const server = http.createServer((req, res) => {
     void (async () => {
       let url: URL
@@ -1506,6 +1516,11 @@ export function createHub(opts: HubOptions): Hub {
         if (!hostAllowed(req)) throw new HttpError(421, 'unexpected Host header')
         applyCors(req, res)
         const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/')
+        if (shouldCanonicalize(req, isApi) && url.pathname !== '/ws') {
+          res.writeHead(301, { Location: `https://${canonicalHost}${url.pathname}${url.search}`, 'Cache-Control': 'public, max-age=3600' })
+          res.end()
+          return
+        }
         // A foreign page must not drive the API from a visitor's browser (CSRF / DNS rebinding);
         // same-host, localhost and configured origins are fine, a missing Origin (curl, CLI) too.
         if (isApi && req.method !== 'OPTIONS' && req.headers.origin && !originAllowed(req.headers.origin, req.headers.host)) {

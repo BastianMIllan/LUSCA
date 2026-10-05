@@ -42,7 +42,7 @@ export interface AuthOptions {
   dataDir: string
   /** LUSCA_AUTH_SECRET (≥ 16 characters; 32+ recommended). */
   secret?: string | null
-  /** LUSCA_PUBLIC_HOST, e.g. "lusca.onrender.com"; default: the request Host header. */
+  /** LUSCA_PUBLIC_HOST, e.g. "lusca.ink"; default: the request Host header. */
   publicHost?: string | null
   log?: LogFn
   /** Clock (tests). */

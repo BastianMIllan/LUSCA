@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 
 /** Page site owners land on from the user-agent string (env LUSCA_BOT_URL overrides). */
-export const DEFAULT_BOT_URL = 'https://lusca.onrender.com/docs/ethics'
+export const DEFAULT_BOT_URL = 'https://lusca.ink/docs/ethics'
 
 /**
  * Header-safe text for the UA comment: printable ASCII only (fetch throws on header

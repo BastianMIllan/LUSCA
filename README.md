@@ -85,7 +85,7 @@ out-of-range values are clamped.
 
 | var | default | |
 |---|---|---|
-| `LUSCA_BOT_URL` | `https://lusca.onrender.com/docs/ethics` | page linked from LuscaBot's user-agent |
+| `LUSCA_BOT_URL` | `https://lusca.ink/docs/ethics` | page linked from LuscaBot's user-agent |
 | `LUSCA_BOT_CONTACT` | empty | takedown / abuse contact (e-mail or URL): in the user-agent, sent as `From:` when it is an e-mail, and shown on `/privacy` and `/terms` (via `GET /api/bot`) |
 | `LUSCA_DENYLIST_FILE` | `<LUSCA_DATA>/denylist.json` | hosts / URL prefixes LuscaBot never fetches (format below) |
 | `LUSCA_DENYLIST_RELOAD_SEC` | `60` | re-read period for the denylist (0 = start-up only; else 5–86400) |
@@ -112,7 +112,8 @@ out-of-range values are clamped.
 | var | default | |
 |---|---|---|
 | `LUSCA_AUTH_SECRET` | `<LUSCA_DATA>/auth.secret` | HMAC key for 30-day wallet session tokens; unset = generated once into the data dir (mode 0600). Changing it signs every wallet out |
-| `LUSCA_PUBLIC_HOST` | request `Host` header | host named in the sign-in message (`lusca.onrender.com` in production); the desktop neuron refuses a message for any other host |
+| `LUSCA_PUBLIC_HOST` | request `Host` header | host named in the sign-in message (`lusca.ink` in production); the desktop neuron refuses a message for any other host |
+| `LUSCA_CANONICAL_HOST` | empty | page requests arriving on `*.onrender.com` are redirected (301) to this host; API, WebSocket and health requests are not |
 | `LUSCA_PAYOUTS` | `off` | `off` · `dryrun` (plan and publish each period, never sign or send) · `live` (send SOL) |
 | `LUSCA_SOLANA_RPC` | `https://api.mainnet-beta.solana.com` | Solana JSON-RPC endpoint |
 | `LUSCA_SOLANA_CLUSTER` | from the RPC URL | `mainnet-beta` · `devnet` · `custom` (Solscan links only) |
@@ -287,7 +288,7 @@ Environment for the deployed service (everything else keeps the defaults above):
 | `LUSCA_DATASET_KEEP` | `3` | keep the 3 newest archives so the disk never fills |
 | `LUSCA_ISSUE_MB_PER_SEC` | `1` | GPU job egress cap (bandwidth is billed per GB) |
 | `LUSCA_BOT_CONTACT` | set in the dashboard | takedown contact; Render asks for it when the Blueprint is created |
-| `LUSCA_PUBLIC_HOST` | `lusca.onrender.com` | host named in the wallet sign-in message |
+| `LUSCA_PUBLIC_HOST` | `lusca.ink` | host named in the wallet sign-in message |
 | `LUSCA_AUTH_SECRET` | secret, set in the dashboard | wallet session-token key (unset = generated on the disk) |
 | `LUSCA_PAYOUTS` | `off` | switch to `dryrun`, then `live`, once the treasury is funded |
 | `LUSCA_SOLANA_RPC` | `https://api.mainnet-beta.solana.com` | use a dedicated RPC provider for `live` |
@@ -318,7 +319,7 @@ On Starter (0.5 CPU / 512 MB) use `LUSCA_AGENTS=12`, `LUSCA_CORPUS_CHARS=8000000
 `/privacy` and `/terms` point here. Questions, removal of your ledger entries, and requests from
 site owners to keep LuscaBot off their pages go to the operator contact configured as
 `LUSCA_BOT_CONTACT` on the running server. It is the address in LuscaBot's user-agent
-(`LuscaBot/0.1 (+https://lusca.onrender.com/docs/ethics; <contact>; respects robots.txt)`),
+(`LuscaBot/0.1 (+https://lusca.ink/docs/ethics; <contact>; respects robots.txt)`),
 and `/privacy`, `/terms` and `GET /api/bot` show it too.
 
 Site owners can opt out without asking: LuscaBot obeys `robots.txt` groups for `LuscaBot` and `*`,
