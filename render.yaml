@@ -32,3 +32,8 @@ services:
         value: "0.4"
       - key: NODE_OPTIONS
         value: --max-old-space-size=300
+      # keep the 1 GB disk from filling: rotate dataset.jsonl at 200 MB, keep the 3 newest archives
+      - key: LUSCA_DATASET_MAX_MB
+        value: "200"
+      - key: LUSCA_DATASET_KEEP
+        value: "3"

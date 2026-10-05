@@ -124,3 +124,5 @@ Extra environment variables for small instances:
 | `LUSCA_MEMORY_PAGES` | `6000` | pages kept in memory for search and GPU jobs (default 20k) |
 | `LUSCA_TRAIN_DUTY` | `0.4` | share of one core the trainer may use (default 0.85) |
 | `NODE_OPTIONS` | `--max-old-space-size=300` | keeps the heap inside 512 MB |
+| `LUSCA_DATASET_MAX_MB` | `200` | rotate `dataset.jsonl` into an archive past 200 MB |
+| `LUSCA_DATASET_KEEP` | `3` | keep the 3 newest archives so the 1 GB disk never fills |
