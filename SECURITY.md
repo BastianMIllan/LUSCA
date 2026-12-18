@@ -5,7 +5,7 @@
 Please report vulnerabilities privately, not in a public issue:
 
 - GitHub: **Security → Report a vulnerability** on this repository (private advisory), or
-- the operator contact shown at https://lusca.ink/privacy (also returned by `GET /api/bot`).
+- the operator contact a running server shows at `/privacy` (also returned by `GET /api/bot`).
 
 Include what you found, how to reproduce it and its impact. We aim to acknowledge reports within
 3 days and to keep you informed until a fix ships. Please allow reasonable time for a fix before
@@ -37,5 +37,5 @@ particular interest:
 
 LUSCA never asks for a transaction, a private key or a seed phrase. Wallet verification is one signed
 plain-text message. For the desktop neuron use `--auth <token>` or a dedicated payout-only keypair
-(`--keypair`), never a wallet that holds funds. Download `neuron.mjs` only from https://lusca.ink or
-build it from this repository.
+(`--keypair`), never a wallet that holds funds. Build `neuron.mjs` from this repository
+(`npm run build:neuron`) rather than taking a copy from anyone else.

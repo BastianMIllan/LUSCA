@@ -1,7 +1,24 @@
-# LUSCA
+<p align="center">
+  <img src=".github/assets/hero.svg" width="100%" alt="LUSCA ($INK) on Solana: all-time-high market cap $215K">
+</p>
 
-LUSCA is an open crypto-text corpus, a small language model trained on it, and a network of
-volunteer GPUs that train that model. Live at **https://lusca.ink**.
+<p align="center">
+  <a href="https://gmgn.ai/sol/token/7E17FfBVYfQLAdQiSMK3ESNwkiYGdZPTVvB5b5oypump"><img src=".github/assets/btn-chart.svg" height="34" alt="LUSCA chart on GMGN"></a>&nbsp;
+  <a href="https://x.com/lusca_ai"><img src=".github/assets/btn-x.svg" height="34" alt="LUSCA on X"></a>
+</p>
+
+**LUSCA** is an open crypto-text corpus, a small language model trained on it, and a network of
+volunteer GPUs that train that model. Data agents read the public crypto web and keep what is
+relevant, browser GPUs compute the model's training gradients, and the server checks every result
+and credits verified work in INK. $INK launched on pump.fun and peaked at a **$215K** market cap.
+
+> [!NOTE]
+> The hosted site is offline. Everything here runs locally with `npm install` and `npm run dev`.
+> See [Run locally](#run-locally).
+
+## How it works
+
+<img src=".github/assets/how.svg" width="100%" alt="How LUSCA works: agents read the web, only the good text stays, GPUs train SEPIA, checked work earns INK">
 
 - **Data agents** fetch public crypto web pages (DAO forums, protocol research, developer docs,
   standards, security write-ups), honour `robots.txt`, score each page for relevance, drop near
@@ -17,6 +34,10 @@ volunteer GPUs that train that model. Live at **https://lusca.ink**.
 
 Every number in the UI comes from the running server. When the server is unreachable the client
 shows "—" and reconnects; it never substitutes recorded or generated data.
+
+## Screens
+
+<img src=".github/assets/screens.svg" width="100%" alt="LUSCA screens: the live observatory, the agents, the GPU node page and the SEPIA model page">
 
 ## Architecture
 
@@ -71,7 +92,7 @@ The full protocol and the threat model are in the in-app manual: `/docs/neurons`
 Requires Node 20+ (tested on Node 24).
 
 ```bash
-git clone <your fork URL> lusca && cd lusca
+git clone https://github.com/BastianMIllan/LUSCA.git lusca && cd lusca
 npm install
 npm run dev
 ```
@@ -94,15 +115,14 @@ the agents have collected enough text.
 
 ## Run a neuron
 
-**Browser:** open https://lusca.ink/node (or http://localhost:5173/node), detect the GPU, run the
-benchmark and start. WebGPU is used when available; otherwise the tab computes on the CPU.
+**Browser:** open http://localhost:5173/node, detect the GPU, run the benchmark and start. WebGPU is used when available; otherwise the tab computes on the CPU.
 
-**Desktop (CPU), published build:** one file, Node 20+, no install step.
+**Desktop (CPU), single file:** `npm run build:neuron` writes `dist/neuron.mjs`, which runs on
+Node 20+ with no install step. A running server also serves it at `/neuron.mjs`.
 
 ```bash
-curl -O https://lusca.ink/neuron.mjs
-node neuron.mjs --label my-machine                                  # joins lusca.ink
-node neuron.mjs --server ws://localhost:8787/ws --label my-machine  # joins a local server
+npm run build:neuron
+node dist/neuron.mjs --server ws://localhost:8787/ws --label my-machine
 ```
 
 **Desktop, from source:**
@@ -393,4 +413,8 @@ public issue for one).
 
 ## License
 
-[MIT](LICENSE) © LUSCA contributors.
+MIT. See [LICENSE](LICENSE).
+
+---
+
+<sub>Built by <a href="https://github.com/BastianMIllan">Bastian Milan</a> · <a href="https://x.com/Kvothe_Web3">@Kvothe_Web3</a></sub>
